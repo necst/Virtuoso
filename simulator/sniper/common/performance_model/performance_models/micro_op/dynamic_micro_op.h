@@ -2,6 +2,7 @@
 #define __DYNAMIC_MICRO_OP_INFO_H
 
 #include "fixed_types.h"
+#include "memory_access_context.h"
 #include "allocator.h"
 #include "subsecond_time.h"
 #include "memory_access.h"
@@ -67,6 +68,7 @@ class DynamicMicroOp
 
 
    public:
+      MemoryAccessContext memory_context;
 
       DynamicMicroOp(const MicroOp *uop, const CoreModel *core_model, ComponentPeriod period);
       virtual ~DynamicMicroOp();

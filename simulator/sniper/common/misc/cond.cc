@@ -6,6 +6,7 @@
 #include <linux/futex.h>
 #include <asm/errno.h> // For EINTR on older kernels
 #include <limits.h>
+#include <errno.h>
 
 ConditionVariable::ConditionVariable()
    : m_futx(0)
@@ -44,7 +45,7 @@ void ConditionVariable::wait(Lock& lock, UInt64 timeout_ns)
       res = syscall(SYS_futex, (void*) &m_futx, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, timeout_ns > 0 ? &timeout : NULL, NULL, 0);
       // Restart futex_wait if it was interrupted by a signal
    }
-   while (res == -EINTR);
+   while (res == -1 && errno == EINTR);
 
    lock.acquire();
 }

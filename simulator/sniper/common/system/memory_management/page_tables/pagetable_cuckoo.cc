@@ -23,7 +23,7 @@
 #include <random>	 // for std::default_random_engine
 #include <chrono>	 // for std::chrono::system_clock
 
-#define DEBUG
+// #define DEBUG
 
 namespace ParametricDramDirectoryMSI
 {

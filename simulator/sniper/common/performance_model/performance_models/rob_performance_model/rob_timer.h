@@ -66,6 +66,7 @@ private:
    SubsecondTime frontend_stalled_until;
    bool in_icache_miss;
    SubsecondTime last_store_done;
+   SubsecondTime m_rep_next_issue = SubsecondTime::Zero();
    ContentionModel load_queue;
    ContentionModel store_queue;
 
@@ -140,8 +141,8 @@ private:
    void countOutstandingMemop(SubsecondTime time);
    void printRob();
 
-   void execute(uint64_t& instructionsExecuted, SubsecondTime& latency);
-   SubsecondTime doDispatch(SubsecondTime **cpiComponent);
+   void execute(uint64_t& instructionsExecuted, SubsecondTime& latency, bool draining = false);
+   SubsecondTime doDispatch(SubsecondTime **cpiComponent, bool draining = false);
    SubsecondTime doIssue();
    SubsecondTime doCommit(uint64_t& instructionsExecuted);
 
@@ -153,6 +154,7 @@ public:
    ~RobTimer();
 
    boost::tuple<uint64_t,SubsecondTime> simulate(const std::vector<DynamicMicroOp*>& insts);
+   boost::tuple<uint64_t,SubsecondTime> drainForMappingChange();
    void synchronize(SubsecondTime time);
 };
 

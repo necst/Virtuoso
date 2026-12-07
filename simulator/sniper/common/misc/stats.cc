@@ -168,6 +168,33 @@ StatsManager::recordStats(String prefix)
    LOG_ASSERT_ERROR(res == SQLITE_OK, "Error executing SQL statement: %s", sqlite3_errmsg(m_db));
 }
 
+// Capture only counters owned by the stopped core. Shared cache/DRAM and
+// allocator counters cannot be attributed by sampling at per-thread cuts.
+// No global statistics hooks: other cores may still be running.
+std::map<std::string, UInt64>
+StatsManager::sampleCorePhaseStats(core_id_t core)
+{
+   std::map<std::string, UInt64> values;
+   for (const auto &object : m_objects) {
+      const auto &name = object.first;
+      bool owned = name == "performance_model" || name == "mmu" ||
+                   name == "revimap_fault" || name == "radix64_optional" ||
+                   name == "radix48" || name == "radix55" || name == "radix57" ||
+                   name == "radix64" || name == "hashed64" ||
+                   name.find("_TLB_") != std::string::npos ||
+                   name.find("_pwc_L") != std::string::npos || name.find("pwc_L") == 0;
+      if (!owned) continue;
+      for (const auto &metric : object.second) {
+         // Instantaneous walker occupancy is a gauge, not an additive counter.
+         if (metric.first.find("walker_is_active") != std::string::npos) continue;
+         auto entry = metric.second.second.find(core);
+         if (entry != metric.second.second.end())
+            values[name + "." + metric.first] = entry->second->recordMetric();
+      }
+   }
+   return values;
+}
+
 void
 StatsManager::registerMetric(StatsMetricBase *metric)
 {

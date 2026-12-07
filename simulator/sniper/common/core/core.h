@@ -14,6 +14,7 @@ class CheetahManager;
 
 #include "mem_component.h"
 #include "fixed_types.h"
+#include "memory_access_context.h"
 #include "lock.h"
 #include "packet_type.h"
 #include "subsecond_time.h"
@@ -95,9 +96,9 @@ class Core
       bool accessBranchPredictor(IntPtr eip, bool taken, bool indirect, IntPtr target);
 
       MemoryResult readInstructionMemory(IntPtr address,
-            UInt32 instruction_size);
+            UInt32 instruction_size, MemoryAccessContext context = {});
 
-      MemoryResult accessMemory(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_addr, char* data_buffer, UInt32 data_size, MemModeled modeled = MEM_MODELED_NONE, IntPtr eip = 0, SubsecondTime now = SubsecondTime::MaxTime(), bool is_fault_mask = false);
+      MemoryResult accessMemory(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_addr, char* data_buffer, UInt32 data_size, MemModeled modeled = MEM_MODELED_NONE, IntPtr eip = 0, SubsecondTime now = SubsecondTime::MaxTime(), bool is_fault_mask = false, MemoryAccessContext context = {});
       MemoryResult nativeMemOp(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_addr, char* data_buffer, UInt32 data_size);
 
       void accessMemoryFast(bool icache, mem_op_t mem_op_type, IntPtr address);
@@ -174,12 +175,13 @@ class Core
             Byte* data_buf, UInt32 data_size,
             MemModeled modeled,
             IntPtr eip,
-            SubsecondTime now);
+            SubsecondTime now, MemoryAccessContext context = {});
 
       void hookPeriodicInsCheck();
       void hookPeriodicInsCall();
 
       IntPtr m_icache_last_block;
+      bool m_icache_last_service = false;
 
       UInt64 m_spin_loops;
       UInt64 m_spin_instructions;

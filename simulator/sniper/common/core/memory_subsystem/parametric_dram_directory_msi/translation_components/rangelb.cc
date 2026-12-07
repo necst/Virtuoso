@@ -3,7 +3,6 @@
 #include <vector>
 #include "stats.h"
 #include "rangelb.h"
-#include "allocation_manager.h"
 #include "simulator.h"
 #include "config.hpp"
 #include <cmath>

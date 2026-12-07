@@ -14,7 +14,9 @@ DramDirectoryCache::DramDirectoryCache(
       UInt32 max_hw_sharers,
       UInt32 max_num_sharers,
       ComponentLatency dram_directory_cache_access_time,
-      ShmemPerfModel* shmem_perf_model):
+      ShmemPerfModel* shmem_perf_model,
+      const AddressHomeLookup* index_home):
+   m_index_home(index_home),
    m_total_entries(total_entries),
    m_associativity(associativity),
    m_cache_block_size(cache_block_size),
@@ -25,7 +27,7 @@ DramDirectoryCache::DramDirectoryCache(
 
    // Instantiate the directory
    m_directory = new Directory(core_id, directory_type_str, total_entries, max_hw_sharers, max_num_sharers);
-   m_replacement_ptrs = new UInt32[m_num_sets];
+   m_replacement_ptrs = new UInt32[m_num_sets]();
 
    // Logs
    m_log_num_sets = floorLog2(m_num_sets);
@@ -41,7 +43,7 @@ DramDirectoryCache::DramDirectoryCache(
 
 DramDirectoryCache::~DramDirectoryCache()
 {
-   delete m_replacement_ptrs;
+   delete[] m_replacement_ptrs;
    delete m_directory;
 }
 
@@ -84,14 +86,11 @@ DramDirectoryCache::getDirectoryEntry(IntPtr address, bool modeled)
       }
    }
    //std::cout<<"Finished at : "<<__LINE__<<"\n";
-   // Check in the m_replaced_directory_entry_list
-   std::vector<DirectoryEntry*>::iterator it;
-   for (it = m_replaced_directory_entry_list.begin(); it != m_replaced_directory_entry_list.end(); it++)
+   // Check in the m_replaced_directory_entry_map
+   auto it = m_replaced_directory_entry_map.find(address);
+   if (it != m_replaced_directory_entry_map.end())
    {
-      if ((*it)->getAddress() == address)
-      {
-         return (*it);
-      }
+      return it->second;
    }
    //std::cout<<"Finished at : "<<__LINE__<<"\n";
    return (DirectoryEntry*) NULL;
@@ -128,7 +127,7 @@ DramDirectoryCache::replaceDirectoryEntry(IntPtr replaced_address, IntPtr addres
       DirectoryEntry* replaced_directory_entry = m_directory->getDirectoryEntry(set_index * m_associativity + i);
       if (replaced_directory_entry->getAddress() == replaced_address)
       {
-         m_replaced_directory_entry_list.push_back(replaced_directory_entry);
+         m_replaced_directory_entry_map[replaced_address] = replaced_directory_entry;
 
          DirectoryEntry* directory_entry = m_directory->createDirectoryEntry();
          directory_entry->setAddress(address);
@@ -145,16 +144,12 @@ DramDirectoryCache::replaceDirectoryEntry(IntPtr replaced_address, IntPtr addres
 void
 DramDirectoryCache::invalidateDirectoryEntry(IntPtr address)
 {
-   std::vector<DirectoryEntry*>::iterator it;
-   for (it = m_replaced_directory_entry_list.begin(); it != m_replaced_directory_entry_list.end(); it++)
+   auto map_it = m_replaced_directory_entry_map.find(address);
+   if (map_it != m_replaced_directory_entry_map.end())
    {
-      if ((*it)->getAddress() == address)
-      {
-         delete (*it);
-         m_replaced_directory_entry_list.erase(it);
-
-         return;
-      }
+      delete map_it->second;
+      m_replaced_directory_entry_map.erase(map_it);
+      return;
    }
 
    // Should not reach here
@@ -164,7 +159,10 @@ DramDirectoryCache::invalidateDirectoryEntry(IntPtr address)
 void
 DramDirectoryCache::splitAddress(IntPtr address, IntPtr& tag, UInt32& set_index)
 {
-   IntPtr cache_block_address = address >> getLogCacheBlockSize();
+   // Remove home-selection bits before indexing each local directory.
+   // Full physical addresses remain the tags and coherence identities.
+   IntPtr local_address = m_index_home ? m_index_home->getLinearAddress(address) : address;
+   IntPtr cache_block_address = local_address >> getLogCacheBlockSize();
    tag = cache_block_address >> getLogNumSets();
    set_index = ((UInt32) cache_block_address) & (getNumSets() - 1);
 

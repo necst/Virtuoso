@@ -45,9 +45,11 @@ namespace ParametricDramDirectoryMSI
 			UInt64 *tlb_hit_page_sizes; 
 
 		} translation_stats;
+
+		int m_physical_page_size_bits;
 		
 	public:
-		MemoryManagementUnit(Core *core, MemoryManager *memory_manager, ShmemPerfModel *shmem_perf_model, String name, MemoryManagementUnitBase *nested_mmu);
+		MemoryManagementUnit(Core *core, MemoryManager *memory_manager, ShmemPerfModel *shmem_perf_model, String name, MemoryManagementUnitBase *nested_mmu, int physical_page_size_bits);
 		~MemoryManagementUnit();
 		void instantiatePageTableWalker();
 		void instantiateMetadataTable();

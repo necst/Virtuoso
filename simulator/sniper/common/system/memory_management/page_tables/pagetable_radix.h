@@ -56,6 +56,8 @@ namespace ParametricDramDirectoryMSI
 
 	public:
 		PageTableRadix(int core_id, String name, String type, int page_sizes, int *page_size_list, int levels, int frame_size, bool is_guest = false);
+		PTWResult faultProbe(IntPtr address) override;
+        bool resident(IntPtr address) override { return !std::get<4>(faultProbe(address)); }
 		PTWResult initializeWalk(IntPtr address, bool count, bool is_prefetch = false, bool restart_walk = false);
 		int updatePageTableFrames(IntPtr address, IntPtr core_id, IntPtr ppn, int page_size, std::vector<UInt64> frames);
 		void deletePage(IntPtr address);

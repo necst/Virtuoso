@@ -323,7 +323,8 @@ bool Sift::Reader::Read(Instruction &inst)
                   std::cerr << "[DEBUG:" << m_id << "] HandleSyscall" << std::endl;
                   #endif
                   uint64_t ret = handleSyscallFunc(handleSyscallArg, syscall_number, bytes, size);
-                  sendSyscallResponse(ret);
+                  (void) ret; // avoid unused variable warning
+                  // sendSyscallResponse(ret);
                }
                delete [] bytes;
                break;

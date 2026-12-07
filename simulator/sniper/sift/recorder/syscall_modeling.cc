@@ -176,6 +176,13 @@ VOID emulateSyscallFunc(THREADID threadid, CONTEXT *ctxt)
             break;
       }
    }
+   else
+   {
+      // Not emulated, just pass through to OS
+      thread_data[threadid].last_syscall_number = syscall_number;
+      thread_data[threadid].last_syscall_emulated = false;
+      thread_data[threadid].output->Syscall(syscall_number, (char*)args, sizeof(args));
+   }
 }
 
 static VOID syscallEntryCallback(THREADID threadid, CONTEXT *ctxt, SYSCALL_STANDARD syscall_standard, VOID *v)

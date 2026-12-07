@@ -82,6 +82,15 @@ PerformanceModel::PerformanceModel(Core *core)
    registerStatsMetric("performance_model", core->getId(), "cpiSyncPthreadCond", &m_cpiSyncPthreadCond);
    registerStatsMetric("performance_model", core->getId(), "cpiSyncPthreadBarrier", &m_cpiSyncPthreadBarrier);
    registerStatsMetric("performance_model", core->getId(), "cpiSyncJoin", &m_cpiSyncJoin);
+   registerStatsMetric("performance_model", core->getId(), "pseudo_instruction_count", &m_pseudo_instruction_count);
+   registerStatsMetric("performance_model", core->getId(), "service_reschedules", &m_service_reschedules);
+   registerStatsMetric("performance_model", core->getId(), "service_scheduler_wait", &m_service_scheduler_wait);
+   registerStatsMetric("performance_model", core->getId(), "service_instruction_count", &m_service_instruction_count);
+   registerStatsMetric("performance_model", core->getId(), "service_loads", &m_service_loads);
+   registerStatsMetric("performance_model", core->getId(), "service_stores", &m_service_stores);
+   registerStatsMetric("performance_model",core->getId(),"service_rep_transfers",&m_service_rep_transfers);
+   registerStatsMetric("performance_model",core->getId(),"service_rep_bytes",&m_service_rep_bytes);
+   registerStatsMetric("performance_model",core->getId(),"service_rep_operations",&m_service_rep_operations);
    registerStatsMetric("performance_model", core->getId(), "cpiSyncPause", &m_cpiSyncPause);
    registerStatsMetric("performance_model", core->getId(), "cpiSyncSleep", &m_cpiSyncSleep);
    registerStatsMetric("performance_model", core->getId(), "cpiSyncSyscall", &m_cpiSyncSyscall);
@@ -174,6 +183,7 @@ void PerformanceModel::queuePseudoInstruction(PseudoInstruction *i)
       }
       else
       {
+         ++m_pseudo_instruction_count;
          #ifdef ENABLE_PERF_MODEL_OWN_THREAD
             m_instruction_queue.push_wait(createDynamicInstruction(i, 0));
          #else
@@ -291,7 +301,7 @@ void PerformanceModel::handleIdleInstruction(PseudoInstruction *instruction)
       m_fastforward_model->notifyElapsedTimeUpdate();
 }
 
-void PerformanceModel::iterate()
+void PerformanceModel::iterate(bool synchronize_after)
 {
    while (m_instruction_queue.size() > 0)
    {
@@ -313,7 +323,7 @@ void PerformanceModel::iterate()
       m_instruction_queue.pop();
    }
 
-   synchronize();
+   if(synchronize_after) synchronize();
 }
 
 void PerformanceModel::synchronize()

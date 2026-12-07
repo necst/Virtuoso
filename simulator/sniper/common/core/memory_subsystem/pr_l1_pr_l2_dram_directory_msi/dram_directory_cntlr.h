@@ -80,7 +80,8 @@ namespace PrL1PrL2DramDirectoryMSI
                UInt32 dram_directory_max_hw_sharers,
                String dram_directory_type_str,
                ComponentLatency dram_directory_cache_access_time,
-               ShmemPerfModel* shmem_perf_model);
+               ShmemPerfModel* shmem_perf_model,
+               const AddressHomeLookup* index_home = nullptr);
          ~DramDirectoryCntlr();
 
          void handleMsgFromL2Cache(core_id_t sender, ShmemMsg* shmem_msg);

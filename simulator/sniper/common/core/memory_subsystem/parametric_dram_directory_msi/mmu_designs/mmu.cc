@@ -20,15 +20,15 @@
  * This is useful for debugging purposes 
 */
 
-//	#define DEBUG_MMU 
+// #define DEBUG_MMU 
 
 using namespace std;
 
 namespace ParametricDramDirectoryMSI
 {
 
-	MemoryManagementUnit::MemoryManagementUnit(Core *_core, MemoryManager *_memory_manager, ShmemPerfModel *_shmem_perf_model, String _name, MemoryManagementUnitBase *_nested_mmu)
-	: MemoryManagementUnitBase(_core, _memory_manager, _shmem_perf_model, _name, _nested_mmu), memory_manager(_memory_manager)
+	MemoryManagementUnit::MemoryManagementUnit(Core *_core, MemoryManager *_memory_manager, ShmemPerfModel *_shmem_perf_model, String _name, MemoryManagementUnitBase *_nested_mmu, int physical_page_size_bits)
+	: MemoryManagementUnitBase(_core, _memory_manager, _shmem_perf_model, _name, _nested_mmu), memory_manager(_memory_manager), m_physical_page_size_bits(physical_page_size_bits)
 	{
 		std::cout << std::endl;
 		std::cout << "[MMU] Initializing MMU for core " << core->getId() << std::endl;
@@ -42,7 +42,6 @@ namespace ParametricDramDirectoryMSI
 		instantiateTLBSubsystem(); // This instantiates the TLB hierarchy
 		registerMMUStats(); // This instantiates the MMU stats
 		std::cout << std::endl;
-
 	}
 
 	MemoryManagementUnit::~MemoryManagementUnit()
@@ -71,7 +70,7 @@ namespace ParametricDramDirectoryMSI
 		String page_table_name = Sim()->getCfg()->getString("perf_model/"+mimicos_name+"/page_table_name");
 
 		
-		if (page_table_type == "radix")
+		if (page_table_type == "radix" || page_table_type == "radix_parametric")
 		{	
 			max_pwc_level = Sim()->getCfg()->getInt("perf_model/"+name+"/pwc/levels");
 			m_pwc_enabled = Sim()->getCfg()->getBool("perf_model/"+name+"/pwc/enabled");
@@ -93,11 +92,12 @@ namespace ParametricDramDirectoryMSI
 				ComponentLatency pwc_miss_latency = ComponentLatency(core->getDvfsDomain(), Sim()->getCfg()->getInt("perf_model/" + name + "/pwc/miss_penalty"));
 				pwc = new PWC("pwc", "perf_model/" + name + "/pwc", core->getId(), associativities, entries, max_pwc_level, pwc_access_latency, pwc_miss_latency, false);
 			
+			} else {
+				std::cout << "[MMU] Page walk caches are disabled" << std::endl;
 			}
 		}
 
 		pt_walkers = new MSHR(Sim()->getCfg()->getInt("perf_model/"+name+"/page_table_walkers"));
-			
 	}
 
 	void MemoryManagementUnit::instantiateTLBSubsystem()
@@ -383,7 +383,7 @@ namespace ParametricDramDirectoryMSI
 			{
 
 				int max_level = Sim()->getMimicOS()->getPageTable(app_id)->getMaxLevel();
-				Sim()->getMimicOS()->handle_page_fault(address, app_id, max_level);
+				Sim()->getMimicOS()->handle_page_fault(address, core->getId(), max_level);
 				
 				SubsecondTime m_page_fault_latency = Sim()->getMimicOS()->getPageFaultLatency();	
 				if (count)
@@ -468,7 +468,10 @@ namespace ParametricDramDirectoryMSI
 		else
 			tlbs = tlb_subsystem->getDataPath();
 
-		std::map<int, vector<tuple<IntPtr, int>>> evicted_translations;
+        if (tlb_subsystem->isMatched()) {
+            tlb_subsystem->refillMatched(address, ppn_result, page_size, instruction, hit ? hit_level : -1, time, count, lock);
+        } else {
+		std::map<int, vector<tuple<IntPtr, int, IntPtr>>> evicted_translations;
 
 		// We need to allocate the entry in every "allocate on miss" TLB
 
@@ -491,7 +494,7 @@ namespace ParametricDramDirectoryMSI
 				// We need to check if there are any evicted translations from the previous level and allocate them
 				if ((i > 0) && (evicted_translations[i - 1].size() != 0))
 				{
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 #ifdef DEBUG_MMU
 					log_file << "[MMU] There are evicted translations from level: " << i - 1 << std::endl;
@@ -503,7 +506,7 @@ namespace ParametricDramDirectoryMSI
 						log_file << "[MMU] Evicted Translation: " << get<0>(evicted_translations[i - 1][k]) << std::endl;
 #endif
 						// We need to check if the TLB supports the page size of the evicted translation
-						if (tlbs[i][j]->supportsPageSize(page_size))
+						if (tlbs[i][j]->supportsPageSize(get<1>(evicted_translations[i - 1][k])))
 						{
 #ifdef DEBUG_MMU
 
@@ -511,14 +514,14 @@ namespace ParametricDramDirectoryMSI
 							log_file << "[MMU] Allocating in TLB: Level = " << i << " Index = " << j << " with page size: " << page_size << " and VPN: " << (get<0>(evicted_translations[i - 1][k]) >> page_size) << std::endl;
 #endif
 
-							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), ppn_result);
+							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), get<2>(evicted_translations[i - 1][k]));
 
 							// If the allocation was successful and we have an evicted translation, 
 							// we need to add it to the evicted translations vector for
 
 							if (get<0>(result) == true)
 							{
-								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 							}
 						}
 					}
@@ -536,12 +539,12 @@ namespace ParametricDramDirectoryMSI
 					log_file << "[MMU] " << tlbs[i][j]->getName() << " supports page size: " << page_size << std::endl;
 					log_file << "[MMU] Allocating in TLB: Level = " << i << " Index = " << j << " with page size: " << page_size << " and VPN: " << (address >> page_size) << std::endl;
 #endif
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 					result = tlbs[i][j]->allocate(address, time, count, lock, page_size, ppn_result);
 					if (get<0>(result) == true)
 					{
-						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 					}
 				}
 
@@ -549,6 +552,8 @@ namespace ParametricDramDirectoryMSI
 		}
 
 		
+        }
+
 		translation_stats.total_translation_latency += charged_tlb_latency + total_walk_latency;
 
 		// We need to calculate the physical address
@@ -557,7 +562,7 @@ namespace ParametricDramDirectoryMSI
 		// The page size is either 4KB or 2MB
 
 		int page_size_in_bytes = pow(2, page_size);
-		int base_page_size_in_bytes = pow(2, 12);
+		int base_page_size_in_bytes = pow(2, m_physical_page_size_bits);
 
 #ifdef DEBUG_MMU
 		if(charged_tlb_latency > total_walk_latency && total_walk_latency > SubsecondTime::Zero()){
@@ -634,6 +639,12 @@ namespace ParametricDramDirectoryMSI
 						// The physical address of the entry is: current_frame->emulated_ppn * 4096 + offset*8
 						ptw_accesses.push_back(get<1>(ptw_result)[i]);
 					}
+			}
+		} else {
+			// If the PWC is not enabled, we need to add all the entries to the PTW result
+			for (UInt32 i = 0; i < get<1>(ptw_result).size(); i++)
+			{
+				ptw_accesses.push_back(get<1>(ptw_result)[i]);
 			}
 		}
 

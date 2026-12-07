@@ -13,6 +13,7 @@
 #include <memory>
 #include "trans_defs.h"
 #include "tlb_prefetcher_base.h"
+#include "matched_tlb_cache.h"
 
 namespace ParametricDramDirectoryMSI
 {
@@ -34,6 +35,8 @@ namespace ParametricDramDirectoryMSI
 		UInt32 entry_size;
 
 		Cache m_cache;
+		std::unique_ptr<MatchedTLBCache> matched_cache;
+		CacheBlockInfo matched_hit;
 		String m_type;
 		String m_name;
 		core_id_t m_core_id;
@@ -47,6 +50,7 @@ namespace ParametricDramDirectoryMSI
 		bool m_allocate_miss;
 		bool m_prefetch;
 		int max_prefetch_count;
+		int va_bit_length;
 
 		
 		ComponentLatency m_access_latency;
@@ -61,12 +65,13 @@ namespace ParametricDramDirectoryMSI
 		} tlb_stats;
 
 	public:
-		TLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, bool prefetch = false, TLBPrefetcherBase **tpb = NULL, int number_of_prefetchers = 0, int max_prefetch_count = 1000);
+		TLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, int va_bit_length, bool prefetch = false, TLBPrefetcherBase **tpb = NULL, int number_of_prefetchers = 0, int max_prefetch_count = 1000, bool matched = false);
 		CacheBlockInfo *lookup(IntPtr address, SubsecondTime now, bool model_count, Core::lock_signal_t lock, IntPtr eip, bool modeled, bool count, PageTable *pt);
-		std::tuple<bool, IntPtr, int> allocate(IntPtr address, SubsecondTime now, bool count, Core::lock_signal_t lock, int page_size, IntPtr ppn, bool self_alloc = false);
+		std::tuple<bool, IntPtr, int, IntPtr> allocate(IntPtr address, SubsecondTime now, bool count, Core::lock_signal_t lock, int page_size, IntPtr ppn, bool self_alloc = false);
 		TLBtype getType() { return (m_type == "Instruction") ? Instruction : (m_type == "Data") ? Data
 																								: Unified; };
 		String getName() { return m_name; };
+		void clearMatched() { if (matched_cache) matched_cache->clear(); }
 		Cache& getCache() { return m_cache; };
 		int getAssoc() { return m_associativity; };
 		bool getAllocateOnMiss() { return m_allocate_miss; };

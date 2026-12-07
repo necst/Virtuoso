@@ -38,7 +38,7 @@ DramPerfModelDetailed::DramPerfModelDetailed(core_id_t core_id, UInt32 cache_blo
    , m_randomize_address   (Sim()->getCfg()->getBool("perf_model/dram/ddr/randomize_address"))
    , m_randomize_offset    (Sim()->getCfg()->getInt("perf_model/dram/ddr/randomize_offset"))
    , m_column_bits_shift   (Sim()->getCfg()->getInt("perf_model/dram/ddr/column_bits_shift"))
-   , m_bus_bandwidth       (m_dram_speed * m_data_bus_width / 1000) // In bits/ns: MT/s=transfers/us * bits/transfer
+   , m_bus_bandwidth       (m_dram_speed * m_data_bus_width / 1000.0) // In bits/ns: MT/s=transfers/us * bits/transfer
    , m_bank_keep_open      (SubsecondTime::NS() * static_cast<uint64_t> (Sim()->getCfg()->getFloat("perf_model/dram/ddr/bank_keep_open")))
    , m_bank_open_delay     (SubsecondTime::NS() * static_cast<uint64_t> (Sim()->getCfg()->getFloat("perf_model/dram/ddr/bank_open_delay")))
    , m_bank_close_delay    (SubsecondTime::NS() * static_cast<uint64_t> (Sim()->getCfg()->getFloat("perf_model/dram/ddr/bank_close_delay")))
@@ -64,6 +64,9 @@ DramPerfModelDetailed::DramPerfModelDetailed(core_id_t core_id, UInt32 cache_blo
    , m_received_request_from_the_present(0)
    , m_total_queueing_delay(SubsecondTime::Zero())
    , m_total_access_latency(SubsecondTime::Zero())
+   , m_total_bank_queueing_delay(SubsecondTime::Zero())
+   , m_total_command_queueing_delay(SubsecondTime::Zero())
+   , m_total_refresh_delay(SubsecondTime::Zero())
    , constant_time_policy(Sim()->getCfg()->getBool("perf_model/dram/ddr/constant_time_policy"))
    , selective_constant_time_policy(Sim()->getCfg()->getBool("perf_model/dram/ddr/selective_constant_time_policy"))
    , open_row_policy(Sim()->getCfg()->getBool("perf_model/dram/ddr/open_row_policy"))
@@ -86,28 +89,20 @@ DramPerfModelDetailed::DramPerfModelDetailed(core_id_t core_id, UInt32 cache_blo
    }
 
    
-   registerStatsMetric("dram", core_id, "total-access-latency", &m_total_access_latency); 
-   for(UInt32 rank = 0; rank < m_total_ranks; ++rank) {
-      m_rank_avail.push_back(QueueModel::create(
-         name + "-rank-" + itostr(rank), core_id, "history_list",
-         (m_num_bank_groups > 1) ? m_intercommand_delay_short : m_intercommand_delay));
-
-   }
-   
-   for(UInt32 group = 0; group < m_total_bank_groups; ++group) {
-      m_bank_group_avail.push_back(QueueModel::create(
-         name + "-bank-group-" + itostr(group), core_id, "history_list",
-         m_intercommand_delay_long));
-   }
-
+   registerStatsMetric("dram", core_id, "total-access-latency", &m_total_access_latency);
+   registerStatsMetric("dram", core_id, "total-queueing-delay", &m_total_queueing_delay);
+   registerStatsMetric("dram", core_id, "latency-requests", &m_num_accesses);
+   registerStatsMetric("dram", core_id, "total-bank-queueing-delay", &m_total_bank_queueing_delay);
+   registerStatsMetric("dram", core_id, "total-command-queueing-delay", &m_total_command_queueing_delay);
+   registerStatsMetric("dram", core_id, "total-refresh-delay", &m_total_refresh_delay);
+   m_rank_ready.assign(m_total_ranks, SubsecondTime::Zero());
+   m_bank_group_ready.assign(m_total_bank_groups, SubsecondTime::Zero());
 
    for (UInt32 bank = 0; bank < m_total_banks; ++bank)
    {
       m_banks[bank].core_id = -1;
       m_banks[bank].open_page = -1;
       m_banks[bank].t_avail = SubsecondTime::Zero();
-      m_banks[bank].max_time = SubsecondTime::Zero();
-      m_banks[bank].max_page = -1;
       m_banks[bank].open_page_type = NOT_METADATA;
    }
    
@@ -140,17 +135,6 @@ DramPerfModelDetailed::~DramPerfModelDetailed()
    {
       for(UInt32 channel = 0; channel < m_num_channels; ++channel)
          delete m_queue_model[channel];
-   }
-   if (m_rank_avail.size())
-   {
-      for(UInt32 rank = 0; rank < m_total_ranks; ++rank)
-         delete m_rank_avail[rank];
-   }
-
-   if (m_bank_group_avail.size())
-   {
-      for(UInt32 group = 0; group < m_total_bank_groups; ++group)
-         delete m_bank_group_avail[group];
    }
 
 }
@@ -276,334 +260,106 @@ DramPerfModelDetailed::parseDeviceAddress(IntPtr address, UInt32 &channel, UInt3
 }
 
 
-std::pair<SubsecondTime, DramPerfModelDetailed::IntervalNode>  DramPerfModelDetailed::fallsWithinInterval(UInt64 page, SubsecondTime pkt_time, IntPtr bank) {
-
-    if (m_banks[bank].m_bank_busy_intervals.empty()) {
-        // No intervals, bank is immediately available
-        return {pkt_time, IntervalNode()}; // Return pkt_time as the available cycle
-    }
-
-    std::priority_queue<IntervalNode> temp = m_banks[bank].m_bank_busy_intervals;
-
-   IntervalNode last_interval;
-
-   last_interval.start_time = SubsecondTime::Zero();
-   last_interval.end_time = SubsecondTime::Zero();
-   last_interval.open_page = -1;
-
-    while (!temp.empty()) {
-        IntervalNode interval = temp.top();
-        temp.pop();
-
-        if (interval.start_time > pkt_time) {
-
-            if(last_interval.open_page == -1){
-
-               m_received_request_from_the_unknown_past++;
-
-               #ifdef DEBUG_PRINT
-                  std::cout << "DRAM received request from the unknown past Counter: " << m_received_request_from_the_unknown_past << std::endl;
-                  std::cout << "pkt_time: " << pkt_time.getNS() << " interval.start_time: " << interval.start_time.getNS() << " interval.end_time: " << interval.end_time.getNS() << "max_time: " << m_banks[bank].max_time.getNS() << std::endl;
-               #endif
-
-
-            }
-            else {
-
-               m_received_request_from_the_past++;
-
-               #ifdef DEBUG_PRINT
-                  std::cout << "DRAM received request from the past Counter: " << m_received_request_from_the_past << std::endl;
-               #endif
-            }
-            // Found an interval that starts after pkt_time
-            return {pkt_time, last_interval}; // Return pkt_time as the available cycle
-        }
-
-        if (interval.start_time <= pkt_time && interval.end_time >= pkt_time) {
-
-            m_received_request_from_the_past++;
-
-            #ifdef DEBUG_PRINT
-               std::cout << "DRAM received request from the past Counter: " << m_received_request_from_the_past << std::endl;
-            #endif
-         
-            SubsecondTime next_avail = interval.end_time + SubsecondTime::NS(1); // +1 ensures availability after this interval ends
-            // Overlap found, return the next available cycle after this interval
-            return {next_avail , interval}; // +1 ensures availability after this interval ends
-        }
-        last_interval = interval;
-    }
-
-    // If no intervals overlap with pkt_time, bank is free
-
-    m_received_request_from_the_present++;
-   #ifdef DEBUG_PRINT
-      std::cout << "DRAM received request from the present Counter: " << m_received_request_from_the_present << std::endl;
-   #endif
-
-    return {pkt_time, last_interval}; // Return pkt_time as the available cycle
-    
-}
-
-void
-DramPerfModelDetailed::cleanupBusyIntervals( IntPtr bank){
-   m_banks[bank].m_bank_busy_intervals.pop();
-}
-
-void DramPerfModelDetailed::printInterval(std::priority_queue<IntervalNode> intervals){
-  
-   std::priority_queue<IntervalNode> temp = intervals;
-   while(!temp.empty()){
-      IntervalNode interval = temp.top();
-      temp.pop();
-
-      #ifdef DEBUG_PRINT
-         std::cout << "Start: " << interval.start_time.getNS() << " End: " << interval.end_time.getNS() << " Page: " << interval.open_page << std::endl;
-      #endif
-
-   }
-}
-
-
 SubsecondTime
 DramPerfModelDetailed::getAccessLatency(SubsecondTime pkt_time, UInt64 pkt_size, core_id_t requester, IntPtr address, DramCntlrInterface::access_t access_type, ShmemPerf *perf,bool is_metadata)
 {
-   UInt64 phys_page =  address & ~((UInt64(1) << 12) - 1); //Assuming 4K page 
-
-   UInt64 cacheline =  address & ~((UInt64(1) << 6) - 1); //Assuming 4K page 
-
-    std::map<UInt64, SubsecondTime>::iterator i;
-    SubsecondTime max=SubsecondTime::Zero();
-
-       if(Sim()->getClockSkewMinimizationServer()->getGlobalTime()>pkt_time){
-          max=Sim()->getClockSkewMinimizationServer()->getGlobalTime();
-       }
-       else{
-          max=pkt_time;
-       }
-
+   // UInt64 phys_page =  address & ~((UInt64(1) << 12) - 1); //Assuming 4K page 
+   // UInt64 cacheline =  address & ~((UInt64(1) << 6) - 1); //Assuming 4K page 
 
    UInt32 channel, rank, bank_group, bank, column;
    UInt64 page;
    parseDeviceAddress(address, channel, rank, bank_group, bank, column, page);
+   const UInt64 crb = (channel * m_num_ranks * m_num_banks) + rank * m_num_banks + bank;
+   const UInt64 cr = channel * m_num_ranks + rank;
+   const UInt64 crbg = (channel * m_num_ranks * m_num_bank_groups) + rank * m_num_bank_groups + bank_group;
+   LOG_ASSERT_ERROR(crb < m_total_banks && cr < m_total_ranks && crbg < m_total_bank_groups,
+                    "DDR device address out of bounds");
+   BankInfo &state = m_banks[crb];
+   perf->updateTime(pkt_time);
+   SubsecondTime now = pkt_time + m_controller_delay;
+   perf->updateTime(now, ShmemPerf::DRAM_CNTLR);
 
+   // Conservative FCFS reservations in simulator call order. A late timestamp
+   // waits behind reserved work instead of rewriting an earlier bank state or
+   // inserting overlapping intervals. This is not an FR-FCFS memory controller.
+   if (now < state.t_avail) {
+      ++m_received_request_from_the_past;
+      m_total_bank_queueing_delay += state.t_avail - now;
+      now = state.t_avail;
+   } else ++m_received_request_from_the_present;
+   perf->updateTime(now, ShmemPerf::DRAM_BANK_PENDING);
 
-   #ifdef DEBUG_PRINT
-    std::cout << "Accessing DRAM data at page " << page << " in bank " << bank << " in bank group " << bank_group << " in rank " << rank << " in channel " << channel << std::endl;
-	#endif
-
-   SubsecondTime t_now = pkt_time;
-   perf->updateTime(t_now);
-
-   // DDR controller pipeline delay
-   t_now += m_controller_delay;
-   perf->updateTime(t_now, ShmemPerf::DRAM_CNTLR);
-
-   // DDR refresh
-   if (m_refresh_interval != SubsecondTime::Zero())
-   {
-      SubsecondTime refresh_base = (t_now.getPS() / m_refresh_interval.getPS()) * m_refresh_interval;
-      if (t_now - refresh_base < m_refresh_length)
-      {
-         t_now = refresh_base + m_refresh_length;
-         perf->updateTime(t_now, ShmemPerf::DRAM_REFRESH);
+   enum RowOutcome { Hit, Conflict, Closing, Empty } outcome = Empty;
+   const bool refresh = m_refresh_interval != SubsecondTime::Zero() && m_refresh_length != SubsecondTime::Zero();
+   LOG_ASSERT_ERROR(!refresh || (m_refresh_length < m_refresh_interval &&
+      m_bank_close_delay * 2 + m_bank_open_delay + m_dram_access_cost < m_refresh_interval - m_refresh_length),
+      "DDR refresh interval cannot accommodate a bank transaction");
+   const SubsecondTime before_refresh = now;
+   SubsecondTime row_ready, command, data_ready, bank_ready;
+   for (;;) {
+      if (refresh) {
+         const SubsecondTime base = (now.getFS() / m_refresh_interval.getFS()) * m_refresh_interval;
+         if (now < base + m_refresh_length) now = base + m_refresh_length;
       }
-   }
-
-   // Page hit/miss
-   UInt64 crb = (channel * m_num_ranks * m_num_banks) + (rank * m_num_banks) + bank; // Combine channel, rank, bank to index m_banks
-   LOG_ASSERT_ERROR(crb < m_total_banks, "Bank index out of bounds");
-   BankInfo &bank_info = m_banks[crb];
-   
-   SubsecondTime t_avail = t_now;
-
-   if (t_now > bank_info.max_time)
-   {
-      bank_info.max_time = t_now;
-      bank_info.open_page = page;
-   }
-   else{
-
-      auto result = fallsWithinInterval(page, t_now, crb);
-      
-      // Update the bank_info struct with the interval information
-      t_avail = result.first;
-
-      bank_info.t_avail = result.first;
-      bank_info.open_page = result.second.open_page;
-   }
-
-   #ifdef DEBUG_PRINT
-      printf("[%2d] %s (%12lx, %4lu, %4lu), t_open = %lu, t_now = %lu, bank_info.t_avail = %lu\n", m_core_id, bank_info.open_page == page && bank_info.t_avail + m_bank_keep_open >= t_now ? "Page Hit: " : "Page Miss:", address, crb, page, t_now.getNS() - bank_info.t_avail.getNS(), t_now.getNS(), bank_info.t_avail.getNS());
-   #endif
-   // Page hit/miss
-   if ((bank_info.open_page == page)                  // Last access was to this row
-      && (bank_info.t_avail + m_bank_keep_open) >= t_now   // Bank hasn't been closed in the meantime
-   )
-   {
-      // |============| -> Bank became avail and row was open -> |============| -> We will close the bank after m_bank_keep_open
-      //               If t_now is far in the future, after the bank has been closed, we will have to wait for the bank to open again    
-
-      //      |=======| If t_now is in the middle of the bank being open, we will have to wait for the bank to be available
-
-      if (bank_info.t_avail > t_now)
-      {
-         t_now = bank_info.t_avail;
-         perf->updateTime(t_now, ShmemPerf::DRAM_BANK_PENDING);
-      #ifdef DEBUG_PRINT
-         std::cout << "Row hit but DRAM bank busy, waiting for it to become available at " << t_now.getNS() << std::endl;
-      #endif
+      bool valid_row = state.open_page != IntPtr(-1);
+      if (refresh && state.t_avail.getFS() / m_refresh_interval.getFS() != now.getFS() / m_refresh_interval.getFS())
+         valid_row = false; // A completed refresh closes the row.
+      SubsecondTime setup = SubsecondTime::Zero();
+      if (valid_row && now <= state.t_avail + m_bank_keep_open) {
+         if (state.open_page == page) outcome = Hit;
+         else { outcome = Conflict; setup = m_bank_close_delay + m_bank_open_delay; }
+      } else if (valid_row && now < state.t_avail + m_bank_keep_open + m_bank_close_delay) {
+         outcome = Closing;
+         setup = state.t_avail + m_bank_keep_open + m_bank_close_delay - now + m_bank_open_delay;
+      } else { outcome = Empty; setup = m_bank_open_delay; }
+      row_ready = now + setup;
+      // Reserve rank and bank-group command spacing at ONE common issue time.
+      // Taking two independent queue delays can reserve different times.
+      command = std::max(row_ready, std::max(m_rank_ready[cr], m_bank_group_ready[crbg]));
+      data_ready = command + m_dram_access_cost;
+      bank_ready = data_ready + (open_row_policy ? SubsecondTime::Zero() : m_bank_close_delay);
+      if (refresh) {
+         const SubsecondTime next_refresh = (now.getFS() / m_refresh_interval.getFS() + 1) * m_refresh_interval;
+         if (bank_ready > next_refresh) {
+            now = next_refresh + m_refresh_length;
+            continue; // Replan without changing row state or reserving resources.
+         }
       }
-      else{
-         #ifdef DEBUG_PRINT
-            std::cout << "Row hit and DRAM bank available at " << t_now.getNS() << std::endl;
-         #endif
-      }
-      ++m_page_hits;
+      break;
    }
-   else
-   {
-      // Wait for bank to become available
-      if (bank_info.t_avail > t_now){
-         t_now = bank_info.t_avail;
-         #ifdef DEBUG_PRINT
-         std::cout << "Row miss, waiting for DRAM bank to become available at " << t_now.getNS() << std::endl;
-         #endif
-      }
-      
-      // Close page
-      if (bank_info.t_avail + m_bank_keep_open >= t_now)
-      {
-         if(bank_info.open_page_type == page_type::METADATA && !is_metadata){
-            ++m_page_conflict_metadata_to_data;
-         }
-         if(bank_info.open_page_type == page_type::NOT_METADATA && is_metadata){
-            ++m_page_conflict_data_to_metadata;
-         }
-         if(bank_info.open_page_type == page_type::METADATA && is_metadata){
-            ++m_page_conflict_metadata_to_metadata;
-         }
-         if(bank_info.open_page_type == page_type::NOT_METADATA && !is_metadata){
-            ++m_page_conflict_data_to_data;
-         }
-         t_now += m_bank_close_delay;
-
-         #ifdef DEBUG_PRINT
-            std::cout << "Closing DRAM bank at " << t_now.getNS() << std::endl;
-         #endif
-
+   m_total_refresh_delay += now - before_refresh;
+   perf->updateTime(now, ShmemPerf::DRAM_REFRESH);
+   perf->updateTime(row_ready, ShmemPerf::DRAM_BANK_CONFLICT);
+   m_total_command_queueing_delay += command - row_ready;
+   perf->updateTime(command, ShmemPerf::DRAM_DEVICE);
+   m_rank_ready[cr] = command + (m_num_bank_groups > 1 ? m_intercommand_delay_short : m_intercommand_delay);
+   m_bank_group_ready[crbg] = command + m_intercommand_delay_long;
+   switch (outcome) {
+      case Hit: ++m_page_hits; break;
+      case Empty: ++m_page_empty; break;
+      case Closing: ++m_page_closing; break;
+      case Conflict:
          ++m_page_miss;
-      }
-      else if (bank_info.t_avail + m_bank_keep_open + m_bank_close_delay > t_now)
-      {
-         // Bank was being closed, we have to wait for that to complete
-         t_now = bank_info.t_avail + m_bank_keep_open +m_bank_close_delay;
-         
-         ++m_page_closing;
-         #ifdef DEBUG_PRINT
-            std::cout << "Row miss, waiting for DRAM bank to close at " << t_now.getNS() << std::endl;
-         #endif
-      }
-      else 
-      {
-         // Bank was already closed, no delay.
-         ++m_page_empty;
-
-      }
-      // Open page
-      t_now += m_bank_open_delay;
-      #ifdef DEBUG_PRINT
-         std::cout << "Opening DRAM bank at " << t_now.getNS() << std::endl;
-      #endif
-
-      perf->updateTime(t_now, ShmemPerf::DRAM_BANK_CONFLICT);
-      
-      if(is_metadata){
-         bank_info.open_page_type=page_type::METADATA;
-      }
-      else{
-         bank_info.open_page_type=page_type::NOT_METADATA;
-      }
-      if(open_row_policy)
-         bank_info.open_page = page;
-      else 
-         bank_info.open_page = 0;
-
+         if (state.open_page_type == METADATA && is_metadata) ++m_page_conflict_metadata_to_metadata;
+         else if (state.open_page_type == METADATA) ++m_page_conflict_metadata_to_data;
+         else if (is_metadata) ++m_page_conflict_data_to_metadata;
+         else ++m_page_conflict_data_to_data;
+         break;
    }
-   bank_info.core_id = requester;
-   // Rank access time and availability
-   UInt64 cr = (channel * m_num_ranks) + rank;
-   LOG_ASSERT_ERROR(cr < m_total_ranks, "Rank index out of bounds");
-   SubsecondTime rank_avail_request = (m_num_bank_groups > 1) ? m_intercommand_delay_short : m_intercommand_delay;
-   SubsecondTime rank_avail_delay = m_rank_avail.size() ? m_rank_avail[cr]->computeQueueDelay(t_now, rank_avail_request, requester) : SubsecondTime::Zero();
-
-   // Bank group access time and availability
-   UInt64 crbg = (channel * m_num_ranks * m_num_bank_groups) + (rank * m_num_bank_groups) + bank_group;
-   LOG_ASSERT_ERROR(crbg < m_total_bank_groups, "Bank-group index out of bounds");
-   SubsecondTime group_avail_delay = m_bank_group_avail.size() ? m_bank_group_avail[crbg]->computeQueueDelay(t_now, m_intercommand_delay_long, requester) : SubsecondTime::Zero();
-
-   // Device access time (tCAS)
-   t_now += m_dram_access_cost;
-   perf->updateTime(t_now, ShmemPerf::DRAM_DEVICE);
-
-   #ifdef DEBUG_PRINT
-      std::cout << "Finished reading DRAM data at " << t_now.getNS() << std::endl;
-   #endif
-
-   // Mark bank as busy until it can receive its next command
-   // Done before waiting for the bus to be free: sort of assumes best-case bus scheduling
-   bank_info.t_avail = t_now;
-
-   if (bank_info.t_avail > bank_info.max_time){
-      bank_info.max_time = bank_info.t_avail;
-      bank_info.max_page = page;
-   }
-
-   IntervalNode node{t_avail, t_now, page};
-   bank_info.m_bank_busy_intervals.push(node);
-   printInterval(bank_info.m_bank_busy_intervals);
-
-
-   //if size of the busy intervals vector is greater than 1000, 
-   // remove the element with the earliest start time
-   if(bank_info.m_bank_busy_intervals.size() > 100){
-         cleanupBusyIntervals(crb);
-   }
-
-   #ifdef DEBUG_PRINT
-      std::cout << "Inserted busy interval for DRAM bank " << crb << " from " << t_avail.getNS() << " to " << t_now.getNS() << "with page: " << page << std::endl;
-   #endif
-
-   // Add the wait time for the larger of bank group and rank availability delay
-   t_now += (rank_avail_delay > group_avail_delay) ? rank_avail_delay : group_avail_delay;
-   perf->updateTime(t_now, ShmemPerf::DRAM_DEVICE);
-
-   // DDR bus latency and queuing delay
-   SubsecondTime ddr_processing_time = m_bus_bandwidth.getRoundedLatency(8 * pkt_size); // bytes to bits
-   SubsecondTime ddr_queue_delay = m_queue_model.size() ? m_queue_model[channel]->computeQueueDelay(t_now, ddr_processing_time, requester) : SubsecondTime::Zero();
-   t_now += ddr_queue_delay;
-
-
-   #ifdef DEBUG_PRINT
-      std::cout << "There is a queue delay of " << ddr_queue_delay.getNS() << " ns" << std::endl;
-   #endif
-
-   perf->updateTime(t_now, ShmemPerf::DRAM_QUEUE);
-   t_now += ddr_processing_time;
-   perf->updateTime(t_now, ShmemPerf::DRAM_BUS);
-
-
-   #ifdef DEBUG_PRINT
-      std::cout << "There is a bus delay of " << ddr_processing_time.getNS() << " ns" << std::endl;
-   #endif
-
-
-   #ifdef DEBUG_PRINT
-      std::cout << "Final DRAM Access Latency: " << t_now.getNS() - pkt_time.getNS() << " Request finished at " << t_now.getNS() << std::endl;
-   #endif
-   
-	//std::cout << "Result: Local" << std::endl;  
-	return t_now - pkt_time;
-   
+   state.core_id = requester;
+   state.open_page = open_row_policy ? page : IntPtr(-1);
+   state.open_page_type = is_metadata ? METADATA : NOT_METADATA;
+   state.t_avail = bank_ready;
+   now = data_ready;
+   perf->updateTime(now, ShmemPerf::DRAM_DEVICE);
+   const SubsecondTime transfer = m_bus_bandwidth.getRoundedLatency(8 * pkt_size);
+   const SubsecondTime queue = m_queue_model.empty() ? SubsecondTime::Zero() : m_queue_model[channel]->computeQueueDelay(now, transfer, requester);
+   now += queue;
+   perf->updateTime(now, ShmemPerf::DRAM_QUEUE);
+   now += transfer;
+   perf->updateTime(now, ShmemPerf::DRAM_BUS);
+   ++m_num_accesses;
+   m_total_access_latency += now - pkt_time;
+   m_total_queueing_delay += queue;
+   return now - pkt_time;
 }

@@ -1,3 +1,4 @@
+#include "revimap_clearing.h"
 #include "core.h"
 #include "log.h"
 #include "core_model.h"
@@ -11,6 +12,7 @@
 #include "allocator.h"
 #include "config.hpp"
 #include "dynamic_instruction.h"
+#include "revimapos.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -170,6 +172,11 @@ void MicroOpPerformanceModel::handleInstruction(DynamicInstruction *dynins)
       for(std::vector<const MicroOp*>::const_iterator it = dynins->instruction->getMicroOps()->begin(); it != dynins->instruction->getMicroOps()->end(); it++)
       {
          m_current_uops.push_back(m_core_model->createDynamicMicroOp(m_allocator, *it, insn_period));
+         m_current_uops.back()->memory_context = dynins->memory_context;
+         if(dynins->memory_context.rep_transfer) {
+            m_current_uops.back()->setFirst(dynins->memory_context.rep_first);
+            m_current_uops.back()->setLast(dynins->memory_context.rep_last);
+         }
       }
    }
 
@@ -205,9 +212,16 @@ void MicroOpPerformanceModel::handleInstruction(DynamicInstruction *dynins)
    if (Sim()->getConfig()->getEnableICacheModeling())
    {
       // Sometimes, these aren't real instructions (INST_SPAWN, etc), and therefore, we need to skip these
-      if (dynins->instruction->getAddress() && !dynins->instruction->isPseudo() && m_current_uops.size() > 0 )
+      if (dynins->instruction->getAddress() && !dynins->instruction->isPseudo() && m_current_uops.size() > 0 && (!dynins->memory_context.rep_transfer || dynins->memory_context.rep_first))
       {
-         MemoryResult memres = getCore()->readInstructionMemory(dynins->eip, dynins->instruction->getSize());
+         IntPtr fetch_address=dynins->eip;
+         if(dynins->memory_context.fault_service) {
+            const UInt64 code=(UInt64(1)<<62)+4096;
+            if(fetch_address<code || fetch_address-code+dynins->instruction->getSize()>RevimapClearing::CodeBytes)
+               throw std::runtime_error("Fault helper fetch outside code reservation");
+            fetch_address=Sim()->getRevimapOS()->helperCodeBase()+(fetch_address-code);
+         }
+         MemoryResult memres = getCore()->readInstructionMemory(fetch_address, dynins->instruction->getSize(), dynins->memory_context);
 
          // For the interval model, for now, use integers for the cycle latencies
          UInt64 memory_cycle_latency = SubsecondTime::divideRounded(memres.latency, insn_period);
@@ -224,7 +238,7 @@ void MicroOpPerformanceModel::handleInstruction(DynamicInstruction *dynins)
    const OperandList &ops = dynins->instruction->getOperands();
    unsigned int memidx = 0;
 
-   if (m_issue_memops)
+   if (m_issue_memops && !dynins->memory_context.rep_transfer)
       dynins->accessMemory(getCore());
 
    // If we haven't gotten all of our read or write data yet, iterate over the operands

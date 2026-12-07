@@ -6,6 +6,7 @@
 #include "inst_mode.h"
 #include <decoder.h>
 #include "nic.h"
+#include <memory>
 
 
 class _Thread;
@@ -31,6 +32,7 @@ class TagsManager;
 class RoutineTracer;
 class MemoryTracker;
 class MimicOS;
+class RevimapOS;
 
 
 namespace NIC{
@@ -92,7 +94,12 @@ public:
    MimicOS *getMimicOS() { return m_mimicos; }
    MimicOS *getMimicOS_VM() { return m_mimicos_vm; }
 
+   RevimapOS *getRevimapOS() { return m_revimap_os; }
+   RevimapOS *getRevimapOS_VM() { return m_revimap_os_vm; }
+
    bool isVirtualizedSystem() { return virtualized_system; }
+
+   bool isRevimapRunning() { return m_revimap_os; }
 
    bool isRunning() { return m_running; }
    static void enablePerformanceModels();
@@ -132,6 +139,9 @@ private:
    MimicOS *m_mimicos;
    MimicOS *m_mimicos_vm;
    NIC::BasicNIC *m_nic;
+
+   RevimapOS *m_revimap_os;
+   RevimapOS *m_revimap_os_vm;
 
    bool virtualized_system;
    bool m_running;

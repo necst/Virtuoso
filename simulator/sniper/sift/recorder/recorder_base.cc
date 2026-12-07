@@ -4,9 +4,17 @@
 #include "sift_assert.h"
 #include "recorder_control.h"
 #include "syscall_modeling.h"
+#include <syscall.h>
 #include <iostream>
+#include <mutex>
+#include "offline_trace.h"
+#include "sde-instrument-order.H"
 
 #define DEBUG
+
+static std::vector<ADDRINT> thread_num_map;
+static PIN_LOCK mmap_write_lock;
+static syscall_args_t offline_mmap_args[MAX_NUM_THREADS_DEFAULT];
 
 VOID writeToVMATrace(THREADID threadid)
 {
@@ -51,6 +59,285 @@ VOID writeToVMATrace(THREADID threadid)
 
 }
 
+VOID dumpMapStartingState(THREADID threadid)
+{
+   std::ofstream mmap_base_output(KnobOutputFile.Value().c_str() + std::string(".mmap_initial"));
+
+   if (!mmap_base_output)
+   {
+      std::cerr << "Unable to open mmap initial file for writing!" << std::endl;
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording mmap initial state for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   pid_t pid = PIN_GetPid();
+
+   // Construct the path to the /proc/[pid]/maps file
+   std::ostringstream path;
+
+   path << "/proc/" << pid << "/maps";
+   mmap_base_output << "VMA: " << thread_data[threadid].icount_detailed << " " << std::endl;
+
+   // Open the maps file for reading
+   std::ifstream inFile(path.str().c_str());
+   if (!inFile)
+   {
+      std::cerr << "Unable to open maps file for reading!" << std::endl;
+      return;
+   }
+
+   mmap_base_output << inFile.rdbuf() << std::endl;
+
+   mmap_base_output.close();
+}
+
+VOID getMapDetails(THREADID theadid, ADDRINT addr)
+{
+   pid_t pid = PIN_GetPid();
+
+   // Construct the path to the /proc/[pid]/maps file
+   std::ostringstream path;
+   path << "/proc/" << pid << "/maps";
+
+   // Open the maps file for reading
+   std::ifstream inFile(path.str().c_str());
+   if (!inFile)
+   {
+      std::cerr << "Unable to open maps file for reading!" << std::endl;
+      return;
+   }
+
+   std::string line;
+   bool found = false;
+   while (std::getline(inFile, line))
+   {
+      size_t hyphenPos = line.find('-');
+      if (hyphenPos != std::string::npos)
+      {
+         size_t spacePos = line.find(' ', hyphenPos);
+         ADDRINT startAddr = std::stoull(line.substr(0, hyphenPos), nullptr, 16);
+         ADDRINT endAddr = std::stoull(line.substr(hyphenPos + 1, spacePos - hyphenPos - 1), nullptr, 16);
+         if (addr >= startAddr && addr < endAddr)
+         {
+            *mmap_output << "VMA_DETAILS: " << line << std::endl;
+            found = true;
+            break;
+         }
+      }
+   }
+
+   if (!found)
+   {
+      *mmap_output << "VMA_DETAILS: Not found for address " << addr << std::endl;
+   }
+}
+
+VOID writeMmapToTrace(THREADID threadid, ADDRINT addr, ADDRINT size, ADDRINT offset, ADDRINT flags, ADDRINT fd, ADDRINT off)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording mmap for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "MMAP: " << addr << " " << size << " " << offset << " " << flags << " " << fd << " " << off << std::endl;
+}
+
+VOID writeMmapResultToTrace(THREADID threadid, ADDRINT result)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording mmap result for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "MMAP_RESULT: " << result << std::endl;
+
+   // Get the details of the mmap
+   getMapDetails(threadid, result);
+}
+
+VOID writeBrkResultToTrace(THREADID threadid, ADDRINT result)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording brk result for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "BRK_RESULT: " << result << std::endl;
+
+   // Get the details of the mmap
+   getMapDetails(threadid, result ? result - 1 : 0);
+}
+
+VOID writeBrkToTrace(THREADID threadid, ADDRINT addr)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording brk for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "BRK: " << addr << std::endl;
+}
+
+VOID writeMunmapToTrace(THREADID threadid, ADDRINT addr, ADDRINT size)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording munmap for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "MUNMAP: " << addr << " " << size << std::endl;
+
+   // Get the details of the mmap
+   getMapDetails(threadid, addr);
+}
+
+VOID writeMremapToTrace(THREADID threadid, ADDRINT addr, ADDRINT old_len, ADDRINT new_len, ADDRINT flags, ADDRINT new_addr)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording mremap for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "MREMAP: " << addr << " " << old_len << " " << new_len << " " << flags << " " << new_addr << std::endl;
+}
+
+VOID writeMremapResultToTrace(THREADID threadid, ADDRINT result)
+{
+   if (!mmap_output)
+   {
+      return;
+   }
+
+   if (KnobVerbose.Value())
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Recording mremap result for app" << thread_data[threadid].icount_detailed << " instructions" << std::endl;
+
+   *mmap_output << "MREMAP_RESULT: " << result << std::endl;
+
+   // Get the details of the mmap
+   getMapDetails(threadid, result);
+}
+
+VOID syscallEntryHandler(THREADID threadid, CONTEXT *ctxt, SYSCALL_STANDARD syscall_standard, VOID *v)
+{
+   ADDRINT syscall_number = PIN_GetContextReg(ctxt, REG_GAX);
+   ADDRINT arg0 = PIN_GetContextReg(ctxt, REG_GDI);
+   ADDRINT arg1 = PIN_GetContextReg(ctxt, REG_GSI);
+   ADDRINT arg2 = PIN_GetContextReg(ctxt, REG_GDX);
+   ADDRINT arg3 = PIN_GetContextReg(ctxt, REG_R10);
+   ADDRINT arg4 = PIN_GetContextReg(ctxt, REG_R8);
+   ADDRINT arg5 = PIN_GetContextReg(ctxt, REG_R9);
+
+   thread_num_map[threadid] = syscall_number;
+
+   if (KnobRecordMultithreaded.Value())
+   {
+      sift_assert(threadid < MAX_NUM_THREADS_DEFAULT);
+      ADDRINT args[] = {arg0, arg1, arg2, arg3, arg4, arg5};
+      for (int i = 0; i < 6; ++i) offline_mmap_args[threadid][i] = args[i];
+      if(syscall_number==SYS_mmap || syscall_number==SYS_munmap || syscall_number==SYS_mprotect || syscall_number==SYS_mremap || syscall_number==SYS_brk) offlineMappingBegin(threadid);
+      return;
+   }
+
+   if (syscall_number == SYS_mmap)
+   {
+      writeMmapToTrace(threadid, arg0, arg1, arg2, arg3, arg4, arg5);
+   }
+   else if (syscall_number == SYS_brk)
+   {
+      writeBrkToTrace(threadid, arg0);
+   }
+   else if (syscall_number == SYS_munmap)
+   {
+      writeMunmapToTrace(threadid, arg0, arg1);
+   }
+   else if (syscall_number == SYS_mremap)
+   {
+      writeMremapToTrace(threadid, arg0, arg1, arg2, arg3, arg4);
+   }
+}
+
+VOID handleMmapResult(THREADID threadid, CONTEXT *ctxt)
+{
+   ADDRINT result = PIN_GetContextReg(ctxt, REG_GAX);
+   writeMmapResultToTrace(threadid, result);
+}
+
+VOID handleBrkResult(THREADID threadid, CONTEXT *ctxt)
+{
+   ADDRINT result = PIN_GetContextReg(ctxt, REG_GAX);
+   writeBrkResultToTrace(threadid, result);
+}
+
+VOID handleMremapResult(THREADID threadid, CONTEXT *ctxt)
+{
+   ADDRINT result = PIN_GetContextReg(ctxt, REG_GAX);
+   writeMremapResultToTrace(threadid, result);
+}
+
+VOID syscallExitHandler(THREADID threadid, CONTEXT *ctxt, SYSCALL_STANDARD syscall_standard, VOID *v)
+{
+   if (KnobVerbose.Value())
+   {
+      std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Exiting syscall handler for thread " << threadid << std::endl;
+   }
+
+   ADDRINT syscall_number = thread_num_map[threadid];
+
+   if (KnobRecordMultithreaded.Value())
+   {
+      // Keep each request/result/VMA tuple contiguous across concurrent syscalls.
+      PIN_GetLock(&mmap_write_lock, threadid + 1);
+      const auto &a = offline_mmap_args[threadid];
+      ADDRINT result = PIN_GetContextReg(ctxt, REG_GAX);
+      if(syscall_number!=SYS_mmap && syscall_number!=SYS_munmap && syscall_number!=SYS_mprotect && syscall_number!=SYS_mremap && syscall_number!=SYS_brk) {
+         PIN_ReleaseLock(&mmap_write_lock);return;
+      }
+      *mmap_output << "EVENT: " << syscall_number;
+      for(unsigned i=0;i<6;++i) *mmap_output << " " << a[i];
+      *mmap_output << " " << result << std::endl;
+      if((INT64)result<0 || syscall_number==SYS_munmap) *mmap_output << "VMA_DETAILS: Not found" << std::endl;
+      else if(syscall_number==SYS_mmap || syscall_number==SYS_mremap) getMapDetails(threadid,result);
+      else if(syscall_number==SYS_brk) getMapDetails(threadid,result ? result-1 : 0);
+      else getMapDetails(threadid,a[0]);
+      offlineMapping(threadid, syscall_number,a,result);
+      PIN_ReleaseLock(&mmap_write_lock);
+      return;
+   }
+
+   if (syscall_number == SYS_mmap)
+   {
+      handleMmapResult(threadid, ctxt);
+   }
+   else if (syscall_number == SYS_brk)
+   {
+      handleBrkResult(threadid, ctxt);
+   }
+   else if (syscall_number == SYS_mremap)
+   {
+      handleMremapResult(threadid, ctxt);
+   }
+}
+
 VOID countInsns(THREADID threadid, INT32 count)
 {
    thread_data[threadid].icount += count;
@@ -80,6 +367,10 @@ VOID countInsns(THREADID threadid, INT32 count)
 
 VOID sendInstruction(THREADID threadid, ADDRINT addr, UINT32 size, UINT32 num_addresses, BOOL is_branch, BOOL taken, BOOL is_predicate, BOOL executing, BOOL isbefore, BOOL ispause)
 {
+   if (!offlineRecordInstruction(threadid)) {
+      thread_data[threadid].num_dyn_addresses = 0;
+      return;
+   }
    // We're still called for instructions in the same basic block as ROI end, ignore these
    writeToVMATrace(threadid);
 
@@ -106,7 +397,7 @@ VOID sendInstruction(THREADID threadid, ADDRINT addr, UINT32 size, UINT32 num_ad
    thread_data[threadid].bbv_end = is_branch;
 
    sift_assert(thread_data[threadid].num_dyn_addresses == num_addresses);
-   if (isbefore)
+   if (isbefore && !KnobRecordMultithreaded.Value())
    {
       for (uint8_t i = 0; i < num_addresses; ++i)
       {
@@ -117,6 +408,7 @@ VOID sendInstruction(THREADID threadid, ADDRINT addr, UINT32 size, UINT32 num_ad
    }
 
    thread_data[threadid].output->Instruction(addr, size, num_addresses, thread_data[threadid].dyn_addresses, is_branch, taken, is_predicate, executing);
+   offlineInstruction(threadid);
    thread_data[threadid].num_dyn_addresses = 0;
 
    if (KnobUseResponseFiles.Value() && KnobFlowControl.Value() && (thread_data[threadid].icount > thread_data[threadid].flowcontrol_target || ispause))
@@ -191,8 +483,6 @@ VOID handleMemory(THREADID threadid, ADDRINT address)
 
    thread_data[threadid].dyn_addresses[thread_data[threadid].num_dyn_addresses++] = address;
 }
-
-
 
 UINT32 addMemoryModeling(INS ins)
 {
@@ -296,7 +586,22 @@ static VOID traceCallback(TRACE trace, void *v)
 
             bool is_branch = INS_IsBranch(ins) && INS_HasFallThrough(ins);
 
-            if (is_branch && INS_IsValidForIpointTakenBranch(ins) && INS_IsValidForIpointAfter(ins))
+            if (KnobRecordMultithreaded.Value())
+            {
+               // A terminal syscall can exit in PinPlay's replay handling;
+               // emit it immediately after replay icount, before that handler.
+               // Syscalls have no explicit memory operands to collect here.
+               const INT32 order = INS_IsSyscall(ins) && p_pinplay_engine && p_pinplay_engine->IsReplayerActive()
+                  ? PINPLAY_CALL_ORDER_REPLAY_ICOUNT+1 : PINPLAY_CALL_ORDER_LOG_ICOUNT+1;
+               INS_InsertCall(ins,IPOINT_BEFORE,AFUNPTR(sendInstruction),
+                  IARG_CALL_ORDER,order,
+                  IARG_THREAD_ID,IARG_ADDRINT,INS_Address(ins),
+                  IARG_UINT32,UINT32(INS_Size(ins)),IARG_UINT32,num_addresses,
+                  IARG_BOOL,is_branch,IARG_BRANCH_TAKEN,
+                  IARG_BOOL,INS_IsPredicated(ins),IARG_EXECUTING,
+                  IARG_BOOL,TRUE,IARG_BOOL,INS_Opcode(ins)==XED_ICLASS_PAUSE,IARG_END);
+            }
+            else if (is_branch && INS_IsValidForIpointTakenBranch(ins) && INS_IsValidForIpointAfter(ins))
             {
                insertCall(ins, IPOINT_AFTER, num_addresses, true /* is_branch */, false /* taken */);
                insertCall(ins, IPOINT_TAKEN_BRANCH, num_addresses, true /* is_branch */, true /* taken */);
@@ -413,9 +718,13 @@ void extraeImgCallback(IMG img, void *args)
 
 void initRecorderBase()
 {
+   PIN_InitLock(&mmap_write_lock);
+   thread_num_map.resize(max_num_threads, 0);
 #ifdef DEBUG
    std::cout << "initRecorderBase()" << std::endl;
    std::cout << "Shall we track VMAs? " << KnobTrackVMAs.Value() << std::endl;
+   std::cout << "Shall we track mmap/brk syscalls? " << KnobTrackMmaps.Value() << std::endl;
+   std::cout << "Shall we emulate syscalls? " << KnobEmulateSyscalls.Value() << std::endl;
 #endif
    // Open the output file to write the VMAs
    if (KnobTrackVMAs.Value()){
@@ -433,9 +742,37 @@ void initRecorderBase()
 #endif
       }
    }
+
+   // Open the output file to write the mmap/brk syscalls
+   if (KnobTrackMmaps.Value()){
+      mmap_output = new std::ofstream(KnobOutputFile.Value().c_str() + std::string(".mmap"));
+
+      if (!mmap_output->is_open())
+      {
+         std::cerr << "Error: Could not open " << KnobOutputFile.Value() << ".mmap for writing." << std::endl;
+         exit(1);
+      }
+      else
+      {
+#ifdef DEBUG
+         std::cout << "Opened " << KnobOutputFile.Value() << ".mmap for writing." << std::endl;
+#endif
+      }
+   }
+
    // -- //
 
    TRACE_AddInstrumentFunction(traceCallback, 0);
+
+   // Add exit syscall handler
+   if (KnobTrackMmaps.Value())
+   {
+      // Register the syscall entry handler
+      PIN_AddSyscallEntryFunction(syscallEntryHandler, 0);
+
+      // Register the syscall exit handler
+      PIN_AddSyscallExitFunction(syscallExitHandler, 0);
+   }
 
    extrae_image.linked = false;
 

@@ -225,7 +225,7 @@ Core::logMemoryHit(bool icache, mem_op_t mem_op_type, IntPtr address, MemModeled
 }
 
 MemoryResult
-Core::readInstructionMemory(IntPtr address, UInt32 instruction_size)
+Core::readInstructionMemory(IntPtr address, UInt32 instruction_size, MemoryAccessContext context)
 {
    LOG_PRINT("Instruction: Address(0x%x), Size(%u), Start READ",
            address, instruction_size);
@@ -239,7 +239,7 @@ Core::readInstructionMemory(IntPtr address, UInt32 instruction_size)
    // so this is just an approximation.
 
    // When accessing the same cache line as last time, don't access the L1-I
-   if ((address & blockmask) == m_icache_last_block)
+   if ((address & blockmask) == m_icache_last_block && context.fault_service == m_icache_last_service)
    {
       if (single_cache_line)
       {
@@ -254,10 +254,13 @@ Core::readInstructionMemory(IntPtr address, UInt32 instruction_size)
 
    // Update the most recent cache line accessed
    m_icache_last_block = address & blockmask;
+   m_icache_last_service = context.fault_service;
+   // Instruction fetches are never initialization stores.
+   context.initialization_audit = 0;
 
    // Cases with multiple cache lines or when we are not sure that it will be a hit call into the caches
    return initiateMemoryAccess(MemComponent::L1_ICACHE,
-             Core::NONE, Core::READ, address & blockmask, NULL, getMemoryManager()->getCacheBlockSize(), MEM_MODELED_COUNT_TLBTIME, 0, SubsecondTime::MaxTime());
+             Core::NONE, Core::READ, address & blockmask, NULL, getMemoryManager()->getCacheBlockSize(), MEM_MODELED_COUNT_TLBTIME, 0, SubsecondTime::MaxTime(), context);
 }
 
 void Core::accessMemoryFast(bool icache, mem_op_t mem_op_type, IntPtr address)
@@ -279,7 +282,7 @@ Core::initiateMemoryAccess(MemComponent::component_t mem_component,
       Byte* data_buf, UInt32 data_size,
       MemModeled modeled,
       IntPtr eip,
-      SubsecondTime now)
+      SubsecondTime now, MemoryAccessContext context)
 {
    MYLOG("access %lx+%u %c%c modeled(%s)", address, data_size, mem_op_type == Core::WRITE ? 'W' : 'R', mem_op_type == Core::READ_EX ? 'X' : ' ', ModeledString(modeled));
 
@@ -369,7 +372,7 @@ Core::initiateMemoryAccess(MemComponent::component_t mem_component,
                mem_op_type,
                curr_addr_aligned, curr_offset,
                data_buf ? curr_data_buffer_head : NULL, curr_size,
-               modeled);
+               modeled, context);
 
       if (hit_where != (HitWhere::where_t)mem_component)
       {
@@ -461,7 +464,7 @@ Core::initiateMemoryAccess(MemComponent::component_t mem_component,
  *   number of misses :: State the number of cache misses
  */
 MemoryResult
-Core::accessMemory(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_addr, char* data_buffer, UInt32 data_size, MemModeled modeled, IntPtr eip, SubsecondTime now, bool is_fault_mask)
+Core::accessMemory(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_addr, char* data_buffer, UInt32 data_size, MemModeled modeled, IntPtr eip, SubsecondTime now, bool is_fault_mask, MemoryAccessContext context)
 {
    // In PINTOOL mode, if the data is requested, copy it to/from real memory
    if (data_buffer && !is_fault_mask)
@@ -480,7 +483,7 @@ Core::accessMemory(lock_signal_t lock_signal, mem_op_t mem_op_type, IntPtr d_add
    if (modeled == MEM_MODELED_NONE)
       return makeMemoryResult(HitWhere::UNKNOWN, SubsecondTime::Zero());
    else
-      return initiateMemoryAccess(MemComponent::L1_DCACHE, lock_signal, mem_op_type, d_addr, (Byte*) data_buffer, data_size, modeled, eip, now);
+      return initiateMemoryAccess(MemComponent::L1_DCACHE, lock_signal, mem_op_type, d_addr, (Byte*) data_buffer, data_size, modeled, eip, now, context);
 }
 
 

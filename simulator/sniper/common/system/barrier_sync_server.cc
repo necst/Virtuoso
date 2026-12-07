@@ -97,7 +97,10 @@ void BarrierSyncServer::synchronize(core_id_t core_id, SubsecondTime time)
    {
 
       //  std::cout << "Core " << core_id << " must wait with local_clock " << time << " and next_barrier_time " << m_next_barrier_time << std::endl;
-      m_core_cond[master_core_id]->wait(Sim()->getThreadManager()->getLock(), 1);
+      // A timeout lets a core leave without a barrier release, retaining an
+      // advanced clock but clearing its acquired flag. Later stall hooks can
+      // then spin forever trying to release a barrier with no waiters.
+      m_core_cond[master_core_id]->wait(Sim()->getThreadManager()->getLock());
       // std::cout << "Core " << core_id << " is released" << std::endl;
       m_barrier_acquire_list[master_core_id] = false;
       // printState();

@@ -66,8 +66,8 @@ class DramPerfModelDetailed : public DramPerfModel
 
    
       std::vector<QueueModel*> m_queue_model;
-      std::vector<QueueModel*> m_rank_avail;
-      std::vector<QueueModel*> m_bank_group_avail;
+      std::vector<SubsecondTime> m_rank_ready;
+      std::vector<SubsecondTime> m_bank_group_ready;
 
 
       // I want to represent DRAM availability intervals using a tree structure
@@ -82,26 +82,12 @@ class DramPerfModelDetailed : public DramPerfModel
          NUMBER_OF_TYPES
       }  page_type;
 
-      struct IntervalNode {
-         SubsecondTime start_time; // Start of the interval
-         SubsecondTime end_time;   // End of the interval
-         IntPtr open_page;         // Page that is open during this interval
-         // Priority: based on interval length (example)
-         bool operator<(const IntervalNode& node) const {
-            return (start_time) > (node.start_time);
-         }
-      };
-
-
       struct BankInfo
       {
          core_id_t core_id;
          IntPtr open_page;
          SubsecondTime t_avail;
-         SubsecondTime max_time;
-         IntPtr max_page;
          page_type open_page_type;
-         std::priority_queue<IntervalNode> m_bank_busy_intervals;
       };
 
       std::vector<BankInfo> m_banks;
@@ -122,6 +108,9 @@ class DramPerfModelDetailed : public DramPerfModel
 
       SubsecondTime m_total_queueing_delay;
       SubsecondTime m_total_access_latency;
+      SubsecondTime m_total_bank_queueing_delay;
+      SubsecondTime m_total_command_queueing_delay;
+      SubsecondTime m_total_refresh_delay;
 
       bool constant_time_policy; 
       bool selective_constant_time_policy; 
@@ -129,10 +118,6 @@ class DramPerfModelDetailed : public DramPerfModel
 
       void parseDeviceAddress(IntPtr address, UInt32 &channel, UInt32 &rank, UInt32 &bank_group, UInt32 &bank, UInt32 &column, UInt64 &page);
       UInt64 parseAddressBits(UInt64 address, UInt32 &data, UInt32 offset, UInt32 size, UInt64 base_address);
-
-      std::pair<SubsecondTime, IntervalNode>  fallsWithinInterval(UInt64 page, SubsecondTime pkt_time, IntPtr bank);
-      void cleanupBusyIntervals(IntPtr bank);
-      void printInterval(std::priority_queue<IntervalNode> intervals);
 
    public:
       DramPerfModelDetailed(core_id_t core_id, UInt32 cache_block_size, AddressHomeLookup* address_home_lookup);

@@ -30,6 +30,7 @@
 #include "syscall_modeling.h"
 #include "trace_rtn.h"
 #include "emulation.h"
+#include "offline_trace.h"
 #include "sift_writer.h"
 #include "sift_assert.h"
 #include "pinboost_debug.h"
@@ -286,6 +287,7 @@ int main(int argc, char **argv)
       std::cout << "[SDE] Exporting multi-threaded application-level traces" << std::endl;
    }
 
+   initOfflineTrace();
    initThreads();
    initRecorderControl();
    initRecorderBase();
@@ -297,7 +299,10 @@ int main(int argc, char **argv)
    PIN_AddFiniFunction(Fini, 0);
    PIN_AddDetachFunction(Detach, 0);
 
-   PIN_AddFollowChildProcessFunction(followChild, 0);
+#ifdef PINPLAY
+   if (!p_pinplay_engine || !p_pinplay_engine->IsLoggerActive())
+#endif
+      PIN_AddFollowChildProcessFunction(followChild, 0);
    if (KnobEmulateSyscalls.Value())
    {
       PIN_AddForkFunction(FPOINT_BEFORE, forkBefore, 0);

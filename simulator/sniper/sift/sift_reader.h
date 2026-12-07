@@ -107,6 +107,7 @@ namespace Sift
          ~Reader();
          bool initStream();
          bool Read(Instruction&);
+         bool seenEndRecord() const { return m_seen_end; }
          bool AccessMemory(MemoryLockType lock_signal, MemoryOpType mem_op, uint64_t d_addr, uint8_t *data_buffer, uint32_t data_size);
 
          void setHandleInstructionCountFunc(HandleInstructionCountFunc func, void* arg = NULL) { handleInstructionCountFunc = func; handleInstructionCountArg = arg; }

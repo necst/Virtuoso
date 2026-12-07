@@ -23,7 +23,6 @@
 #include "config.hpp"
 #include "magic_client.h"
 #include "tags.h"
-#include "allocation_manager.h"
 #include "instruction_tracer.h"
 #include "memory_tracker.h"
 #include "circular_log.h"
@@ -32,6 +31,7 @@
 #include "thread.h"
 #include "simulator.h"
 #include "thread.h"
+#include "revimapos.h"
 
 Simulator *Simulator::m_singleton;
 config::Config *Simulator::m_config_file;
@@ -138,16 +138,37 @@ void Simulator::start()
 
 	
 	if (Sim()->getCfg()->getBool("traceinput/enabled"))
+	{
 		m_trace_manager = new TraceManager();
+	}
 	else
+	{
 		m_trace_manager = NULL;
+	}
 
-	m_mimicos = new MimicOS(false); // Create a new VirtuOS object for the host OS
+	if (Sim()->getCfg()->getBool("perf_model/revimap/enabled"))
+	{
+		m_mimicos = Sim()->getCfg()->getString("perf_model/mmu/type")=="default" ? new MimicOS(false) : nullptr;
+        m_revimap_os = new RevimapOS(/* is_guest */ false);
+		m_mimicos_vm = nullptr;
+		m_revimap_os_vm = nullptr;
+		virtualized_system = Sim()->getCfg()->getBool("general/virtualized_environment");
 
-	virtualized_system = Sim()->getCfg()->getBool("general/virtualized_environment");
-	
-	if(virtualized_system)
-		m_mimicos_vm = new MimicOS(true); // Create a new VirtuOS object for the guest OS
+		if (virtualized_system)
+			m_revimap_os_vm = new RevimapOS(/* is_guest */ true); // Create a new RevimapOS object for the guest OS
+	}
+	else
+	{
+		m_revimap_os = nullptr;
+		m_revimap_os_vm = nullptr;
+		m_mimicos = new MimicOS(false); // Create a new VirtuOS object for the host OS
+
+		virtualized_system = Sim()->getCfg()->getBool("general/virtualized_environment");
+		
+		if(virtualized_system)
+			m_mimicos_vm = new MimicOS(true); // Create a new VirtuOS object for the guest OS
+	}
+
 	
 	m_core_manager = new CoreManager();
 
@@ -181,6 +202,17 @@ void Simulator::start()
 
 	// PIN_SpawnInternalThread doesn't schedule its threads until after PIN_StartProgram
 	//   m_transport->barrier();
+
+	// We add a callback to ROI end and call RevimapOS->executeCallbacks() to execute the callbacks
+	if (m_revimap_os)
+	{
+		m_hooks_manager->registerHook(HookType::HOOK_ROI_END, RevimapOS::__hook_roi_end, (UInt64)m_revimap_os, HooksManager::ORDER_NOTIFY_PRE);
+	}
+
+	if (m_revimap_os_vm)
+	{
+		m_hooks_manager->registerHook(HookType::HOOK_ROI_END, RevimapOS::__hook_roi_end, (UInt64)m_revimap_os_vm, HooksManager::ORDER_NOTIFY_PRE);
+	}
 
 	m_hooks_manager->callHooks(HookType::HOOK_SIM_START, 0);
 	m_stats_manager->recordStats("start");

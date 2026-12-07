@@ -28,7 +28,10 @@ Thread::Thread(thread_id_t thread_id, app_id_t app_id)
    {
       std:: cout << "[Sniper] MimicOS app/thread detected" << std::endl;
       m_os_info.m_virtuos_app = true;
-      
+   } else if (app_id == 0 && Sim()->getCfg()->getBool("perf_model/revimap_host/enabled"))
+   {
+      std:: cout << "[Sniper] RevimapOS app/thread detected" << std::endl;
+      m_os_info.m_virtuos_app = true;
    }
 }
 

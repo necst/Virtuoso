@@ -2,10 +2,14 @@
 #define __TRACE_THREAD_H
 
 #include "fixed_types.h"
+#include "memory_access_context.h"
 #include "_thread.h"
 #include "thread.h"
 #include "core.h"
 #include "sift_reader.h"
+#include "revimap_fault_protocol.h"
+#include "revimap_clearing.h"
+#include <array>
 #include "operand.h"
 #include "semaphore.h"
 
@@ -16,6 +20,7 @@
 //}
 
 #include <unordered_map>
+#include <vector>
 
 #define NUM_PAPI_COUNTERS 6
 
@@ -55,6 +60,23 @@ class TraceThread : public Runnable
       SubsecondTime m_time_start;
       Sift::Reader m_trace;
       bool m_trace_has_pa;
+      bool m_detailed_faults = false, m_in_fault_helper = false;
+      std::array<Sift::StaticInstruction,RevimapClearing::Templates> m_helper_code;
+      RevimapClearing::Mode m_clearing = RevimapClearing::RepStosq;
+      unsigned m_rep_startup=16, m_rep_interval=1;
+      Instruction *m_rep_instruction=nullptr;
+      const dl::DecodedInst *m_rep_decoded=nullptr;
+      std::unordered_map<IntPtr,Instruction*> m_helper_icache;
+      std::unordered_map<IntPtr,const dl::DecodedInst*> m_helper_decoder_cache;
+      SubsecondTime runFaultHelper(const RevimapFault::Request &request);
+      void prepareFaults(Sift::Instruction &inst, const dl::DecodedInst &decoded);
+
+      bool m_optional_radix_mode;
+      struct PendingSyscall { uint16_t number; std::vector<uint8_t> data; };
+      std::vector<PendingSyscall> m_pending_syscalls;
+      bool m_replaying_syscall = false;
+      void applyPendingSyscalls();
+      void drainOptionalMemory();
       bool m_address_randomization;
       bool m_appid_from_coreid;
       uint8_t m_address_randomization_table[256];
@@ -123,7 +145,7 @@ class TraceThread : public Runnable
 
       Instruction* decode(Sift::Instruction &inst);
       void handleInstructionWarmup(Sift::Instruction &inst, Sift::Instruction &next_inst, Core *core, bool do_icache_warmup, UInt64 icache_warmup_addr, UInt64 icache_warmup_size);
-      void handleInstructionDetailed(Sift::Instruction &inst, Sift::Instruction &next_inst, PerformanceModel *prfmdl);
+      PerformanceModel *handleInstructionDetailed(Sift::Instruction &inst, Sift::Instruction &next_inst, PerformanceModel *prfmdl, MemoryAccessContext context = {});
       //void addDetailedMemoryInfo(DynamicInstruction *dynins, Sift::Instruction &inst, const xed_decoded_inst_t &xed_inst, uint32_t mem_idx, Operand::Direction op_type, bool is_pretetch, PerformanceModel *prfmdl);
       void addDetailedMemoryInfo(DynamicInstruction *dynins, Sift::Instruction &inst, const dl::DecodedInst &decoded_inst, uint32_t mem_idx, Operand::Direction op_type, bool is_pretetch, PerformanceModel *prfmdl);
       void unblock();

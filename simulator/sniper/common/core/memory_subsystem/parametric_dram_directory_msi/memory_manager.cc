@@ -1,3 +1,5 @@
+#include "revimap_phase_accounting.h"
+#include "offline_translation_audit.h"
 #include "core_manager.h"
 #include "memory_manager.h"
 #include "cache_base.h"
@@ -12,7 +14,8 @@
 #include "distribution.h"
 #include "topology_info.h"
 #include "mmu_factory.h"
-#include "allocation_manager.h"
+#include "mmu_revimap.h"
+#include "revimapos.h"
 #include "contention_model.h"
 #include "thread.h"
 #include "mmu.h"
@@ -20,7 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-//#define DEBUG_MEM_MANAGER 
+// #define DEBUG_MEM_MANAGER
 
 #if 0
    extern Lock iolock;
@@ -52,7 +55,8 @@ namespace ParametricDramDirectoryMSI
 																					   m_dram_cache(NULL),
 																					   m_dram_directory_cntlr(NULL),
 																					   m_dram_cntlr(NULL),
-																					   m_dram_cntlr_present(false)
+																					   m_tag_directory_present(false),
+                                                                                   m_dram_cntlr_present(false)
 
 	{
 
@@ -87,12 +91,22 @@ namespace ParametricDramDirectoryMSI
 			m_native_environment = Sim()->getCfg()->getBool("general/native_environment");
 			m_virtualized_environment = Sim()->getCfg()->getBool("general/virtualized_environment");
 
+			// m_native and m_virtualized_environment are mutually exclusive
+			if (m_native_environment && m_virtualized_environment)
+			{
+				LOG_PRINT_ERROR("Both native and virtualized environment are enabled, please choose one.");
+			} else if (!m_native_environment && !m_virtualized_environment)
+			{
+				LOG_PRINT_ERROR("Neither native nor virtualized environment is enabled, please choose one.");
+			}
 
-			if(m_native_environment){
+			if (m_native_environment)
+			{
 				mmu_type = Sim()->getCfg()->getString("perf_model/mmu/type");
 				m_mmu = MMUFactory::createMemoryManagementUnit(mmu_type, core, this, shmem_perf_model, "mmu");
 			}
-			else if (m_virtualized_environment) {
+			else if (m_virtualized_environment)
+			{
 				String host_mmu_type = Sim()->getCfg()->getString("perf_model/host_mmu/type");
 				MemoryManagementUnitBase *host_mmu = MMUFactory::createMemoryManagementUnit(host_mmu_type, core, this, shmem_perf_model, "host_mmu");
 				m_mmu = MMUFactory::createMemoryManagementUnit("virt", core, this, shmem_perf_model, "mmu", host_mmu);
@@ -100,7 +114,7 @@ namespace ParametricDramDirectoryMSI
 
 			log_file_mmu = std::ofstream();
 			log_file_name_mmu = "memorymanager.log." + std::to_string(core->getId());
-			log_file_mmu.open(log_file_name_mmu.c_str()); 
+			log_file_mmu.open(log_file_name_mmu.c_str());
 
 			smt_cores = Sim()->getCfg()->getInt("perf_model/core/logical_cpus");
 
@@ -176,7 +190,6 @@ namespace ParametricDramDirectoryMSI
 
 			nuca_enable = Sim()->getCfg()->getBoolArray("perf_model/nuca/enabled", core->getId());
 
-
 			if (nuca_enable)
 			{
 				nuca_parameters = CacheParameters(
@@ -205,6 +218,10 @@ namespace ParametricDramDirectoryMSI
 			// Dram Cntlr
 			dram_direct_access = Sim()->getCfg()->getBool("perf_model/dram/direct_access");
 		}
+        catch (const std::exception &error)
+        {
+            LOG_PRINT_ERROR("Error configuring memory system: %s", error.what());
+        }
 		catch (...)
 		{
 			LOG_PRINT_ERROR("Error reading memory system parameters from the config file");
@@ -295,7 +312,10 @@ namespace ParametricDramDirectoryMSI
 																						  dram_directory_max_hw_sharers,
 																						  dram_directory_type_str,
 																						  dram_directory_cache_access_time,
-																						  getShmemPerfModel());
+																						  getShmemPerfModel(),
+                          Sim()->getCfg()->hasKey("perf_model/dram_directory/local_index") &&
+                          Sim()->getCfg()->getBool("perf_model/dram_directory/local_index")
+                              ? m_tag_directory_home_lookup : nullptr);
 				Sim()->getStatsManager()->logTopology("tag-dir", core->getId(), core->getId());
 			}
 		}
@@ -406,7 +426,12 @@ namespace ParametricDramDirectoryMSI
 		registerStatsMetric("memory_manager", core->getId(), "memory_access_latency", &memory_access_stats.m_memory_access_latency);
 		registerStatsMetric("memory_manager", core->getId(), "translation_latency", &memory_access_stats.m_translation_latency);
 		registerStatsMetric("memory_manager", core->getId(), "memory_accesses", &memory_access_stats.m_memory_accesses);
-
+        registerStatsMetric("memory_manager",core->getId(),"service_instruction_fetches",&memory_access_stats.service_instruction_fetches);
+        registerStatsMetric("memory_manager",core->getId(),"service_instruction_fetch_latency",&memory_access_stats.service_instruction_fetch_latency);
+        registerStatsMetric("memory_manager",core->getId(),"service_instruction_dram_accesses",&memory_access_stats.service_instruction_dram_accesses);
+        registerStatsMetric("memory_manager",core->getId(),"service_memory_accesses",&memory_access_stats.service_memory_accesses);
+        registerStatsMetric("memory_manager",core->getId(),"service_memory_latency",&memory_access_stats.service_memory_latency);
+        registerStatsMetric("memory_manager",core->getId(),"service_dram_accesses",&memory_access_stats.service_dram_accesses);
 
 		registerStatsMetric("memory_manager", core->getId(), "translation_dram_memory_dram", &memory_access_stats.translation_dram_memory_dram);
 		registerStatsMetric("memory_manager", core->getId(), "translation_dram_memory_cache", &memory_access_stats.translation_dram_memory_cache);
@@ -416,13 +441,11 @@ namespace ParametricDramDirectoryMSI
 		registerStatsMetric("memory_manager", core->getId(), "translation_slower_than_memory_access", &memory_access_stats.translation_slower_than_memory_access);
 		registerStatsMetric("memory_manager", core->getId(), "translation_faster_than_memory_access", &memory_access_stats.translation_faster_than_memory_access);
 
-
 		std::cout << std::endl;
 	}
 
 	MemoryManager::~MemoryManager()
 	{
-
 		UInt32 i;
 
 		getNetwork()->unregisterCallback(SHARED_MEM_1);
@@ -481,28 +504,36 @@ namespace ParametricDramDirectoryMSI
 		Core::mem_op_t mem_op_type,
 		IntPtr address, UInt32 offset,
 		Byte *data_buf, UInt32 data_length,
-		Core::MemModeled modeled)
+		Core::MemModeled modeled, MemoryAccessContext context)
 	{
 
+        if(context.initialization_audit) {
+            if(!context.fault_service || mem_op_type != Core::WRITE)
+                throw std::runtime_error("Invalid initialization audit access");
+            OfflineTranslationAudit::instance().observeInitialization(context.initialization_audit, address+offset, data_length);
+        }
 		bool translation_enabled;
 
 		bool count = (modeled == Core::MEM_MODELED_NONE) ? false : true;
 
-		#ifdef DEBUG_MEM_MANAGER
-			log_file_mmu << "Memory Access: " << address << " Initiating Translation at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
-		#endif
+#ifdef DEBUG_MEM_MANAGER
+		log_file_mmu << "Memory Access: " << address << " Initiating Translation at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
+#endif
 
 		// Check if translation is enabled
 		translation_enabled = Sim()->getCfg()->getBool("general/translation_enabled");
 
-		bool skip_translation = false;
+		bool skip_translation = context.fault_service;
 
 		// We skip translation for mimicOS as we assume that the addresses are already physical
 		if (Sim()->getCoreManager()->getCoreFromID(getCore()->getId())->getThread()->m_os_info.m_virtuos_app || translation_enabled == false)
 		{
+			std::cout << "[MemoryManager] Skipping translation for core " << getCore()->getId() << " address " << address << std::endl;
 			skip_translation = true;
 		}
 
+		if (Sim()->isRevimapRunning() && !skip_translation)
+			address = Sim()->getRevimapOS()->getVirtualMemoryRemapper().remap_address(address);
 
 		LOG_ASSERT_ERROR(mem_component <= m_last_level_cache,
 						 "Error: invalid mem_component (%d) for coreInitiateMemoryAccess", mem_component);
@@ -510,7 +541,18 @@ namespace ParametricDramDirectoryMSI
 		bool is_instruction = (mem_component == MemComponent::L1_ICACHE);
 		IntPtr translation_result; // Pair < How much time the translation took, the physical address >
 
+        // Publication cannot replace a PTE or its audit generation halfway
+        // through an active translation. Readers can translate concurrently.
+        std::shared_lock<std::shared_mutex> publication;
+        auto *fault_os=Sim()->getRevimapOS();
+        if(!skip_translation && fault_os && fault_os->revisedPolicy())
+            publication=std::shared_lock<std::shared_mutex>(fault_os->translationPublicationMutex());
 		SubsecondTime t_start_translation = getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD);
+        if(publication.owns_lock()) {
+            auto ready=fault_os->publishedAt(getCore()->getThread()->getAppId(),address);
+            if(ready>t_start_translation)getShmemPerfModel()->setElapsedTime(ShmemPerfModel::_USER_THREAD,ready);
+        }
+
 		// In the case of [Gupta et al. Midgard ISCA 2021], we need to perform the translation in two steps
 		// The first step is to perform the translation in the frontend from the virtual address to the intermediate address
 		if (mmu_type == "midgard" && !skip_translation)
@@ -520,7 +562,6 @@ namespace ParametricDramDirectoryMSI
 																		  lock_signal,
 																		  modeled == Core::MEM_MODELED_NONE || modeled == Core::MEM_MODELED_COUNT ? false : true,
 																		  modeled == Core::MEM_MODELED_NONE ? false : true);
-
 		}
 		else if (!skip_translation)
 		{
@@ -533,14 +574,23 @@ namespace ParametricDramDirectoryMSI
 																  modeled == Core::MEM_MODELED_NONE ? false : true);
 		}
 
-		bool performed_dram_access_during_translation = m_mmu->getDramAccessesDuringLastWalk()? true : false;
-
-
+		bool performed_dram_access_during_translation = false;
+        if (skip_translation) { /* Physical helper accesses cannot perform a page walk. */ }
+		else if (mmu_type == "revimap")
+		{
+			// Check if we performed a DRAM access during the translation
+			MemoryManagementUnitRevimap *revimap_mmu = static_cast<MemoryManagementUnitRevimap *>(m_mmu);
+			performed_dram_access_during_translation = revimap_mmu->getDramAccessesDuringLastWalk(address) ? true : false;
+		}
+		else
+		{
+			performed_dram_access_during_translation = m_mmu->getDramAccessesDuringLastWalk() ? true : false;
+		}
+			
 		SubsecondTime t_end_translation = getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD);
 
-
-
-		if(count){
+		if (count)
+		{
 			memory_access_stats.m_translation_latency += (t_end_translation - t_start_translation);
 		}
 
@@ -557,11 +607,15 @@ namespace ParametricDramDirectoryMSI
 			physical_address = address;
 		}
 
+#ifdef DEBUG_MEM_MANAGER
+		log_file_mmu << "Memory Access: " << address << " Finished Translation at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
+#endif
 
-		#ifdef DEBUG_MEM_MANAGER
-			log_file_mmu << "Memory Access: " << address  << " Finished Translation at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
-		#endif
+        if (!skip_translation && Sim()->getCfg()->hasKey("traceinput/offline_audit") &&
+            Sim()->getCfg()->getBool("traceinput/offline_audit"))
+            OfflineTranslationAudit::instance().observe(getCore()->getId(), address, translation_result);
 
+        if(publication.owns_lock())publication.unlock();
 		SubsecondTime t_cache_issue = getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD);
 		// Perform the memory access -> send the request to the cache hierarchy
 		HitWhere::where_t result = m_cache_cntlrs[mem_component]->processMemOpFromCore(
@@ -573,24 +627,36 @@ namespace ParametricDramDirectoryMSI
 			modeled == Core::MEM_MODELED_NONE || modeled == Core::MEM_MODELED_COUNT ? false : true,
 			modeled == Core::MEM_MODELED_NONE ? false : true, CacheBlockInfo::block_type_t::NON_PAGE_TABLE, SubsecondTime::Zero());
 
-		#ifdef DEBUG_MEM_MANAGER
-			log_file_mmu << "Memory Access: " << address  << " Finished Memory Access at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
-		#endif
+#ifdef DEBUG_MEM_MANAGER
+		log_file_mmu << "Memory Access: " << address << " Finished Memory Access at time " << getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD).getNS() << std::endl;
+#endif
 
 		bool dram_access = false;
 
 		// Check if the memory access resulted in a DRAM access
-		if(result == HitWhere::where_t::DRAM || result == HitWhere::where_t::DRAM_CACHE || result == HitWhere::where_t::DRAM_LOCAL || result == HitWhere::where_t::DRAM_REMOTE){
+		if (result == HitWhere::where_t::DRAM || result == HitWhere::where_t::DRAM_CACHE || result == HitWhere::where_t::DRAM_LOCAL || result == HitWhere::where_t::DRAM_REMOTE)
+		{
 			dram_access = true;
 		}
-
 
 		// Update the memory access latency
 		SubsecondTime t_cache_done = getShmemPerfModel()->getElapsedTime(ShmemPerfModel::_USER_THREAD);
 
-		if(count){
+		if (count)
+		{
 			memory_access_stats.m_memory_access_latency += (t_cache_done - t_cache_issue);
-			memory_access_stats.m_memory_accesses++;			
+			memory_access_stats.m_memory_accesses++;
+            if(context.fault_service && is_instruction) {
+                ++memory_access_stats.service_instruction_fetches;
+                memory_access_stats.service_instruction_fetch_latency+=t_cache_done-t_cache_issue;
+                if(dram_access) ++memory_access_stats.service_instruction_dram_accesses;
+            } else if(context.fault_service) {
+                if(context.service_request) RevimapFault::PhaseAccounting::instance().memory(
+                    context.service_request,context.service_phase,(t_cache_done-t_cache_issue).getFS());
+                ++memory_access_stats.service_memory_accesses;
+                memory_access_stats.service_memory_latency+=t_cache_done-t_cache_issue;
+                if(dram_access) ++memory_access_stats.service_dram_accesses;
+            }
 		}
 
 		if (dram_access && performed_dram_access_during_translation && count)
@@ -614,7 +680,6 @@ namespace ParametricDramDirectoryMSI
 			memory_access_stats.translation_cache_memory_cache++;
 		}
 
-
 		if (((t_cache_done - t_cache_issue) < (t_end_translation - t_start_translation)) && count)
 		{
 			// If the cache access took longer than the translation, we need to account for the translation latency
@@ -626,8 +691,6 @@ namespace ParametricDramDirectoryMSI
 			// If the translation took longer than the cache access, we need to account for the translation latency
 			memory_access_stats.translation_faster_than_memory_access++;
 		}
-
-	
 
 		// If the memory access is a page table access, we need to update the translation stats
 		if (mmu_type == "midgard")
@@ -641,10 +704,9 @@ namespace ParametricDramDirectoryMSI
 																			 lock_signal,
 																			 modeled == Core::MEM_MODELED_NONE || modeled == Core::MEM_MODELED_COUNT ? false : true,
 																			 modeled == Core::MEM_MODELED_NONE ? false : true);
-
 			}
 		}
-		
+
 		return result;
 	}
 

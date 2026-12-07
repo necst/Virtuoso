@@ -16,8 +16,8 @@
  * in RestSeg, no additional frames are needed; otherwise, it may allocate frames
  * for the page table as well.
  */
-UtopiaPageFaultHandler::UtopiaPageFaultHandler(PhysicalMemoryAllocator *allocator)
-    : PageFaultHandlerBase(allocator)
+UtopiaPageFaultHandler::UtopiaPageFaultHandler(PhysicalMemoryAllocator *allocator, bool is_guest)
+    : PageFaultHandlerBase(allocator), m_is_guest(is_guest)
 {
     // Create a log file specifically for debugging/tracing page faults in Utopia.
     log_file_name = "utopia_page_fault_handler.log";
@@ -79,7 +79,8 @@ void UtopiaPageFaultHandler::allocatePagetableFrames(UInt64 address, UInt64 core
     int app_id_faulter = thread_faulter->getAppId();
 
     // Update the page table frames for the given address->ppn mapping
-    int frames_used = Sim()->getMimicOS()->getPageTable(app_id_faulter)->updatePageTableFrames(
+    MimicOS* os = m_is_guest ? Sim()->getMimicOS_VM() : Sim()->getMimicOS();
+    int frames_used = os->getPageTable(app_id_faulter)->updatePageTableFrames(
         address, core_id, ppn, page_size, frames);
 
 #ifdef DEBUG
@@ -138,7 +139,8 @@ void UtopiaPageFaultHandler::handlePageFault(UInt64 address, UInt64 core_id, int
         // The page ended up allocated in FlexSeg (buddy allocator). Now see if
         // we need to allocate frames for any page-table expansions
         int page_size = allocation_result.second;
-        int max_level = Sim()->getMimicOS()->getPageTable(core_id)->getMaxLevel();
+        MimicOS* pf_os = m_is_guest ? Sim()->getMimicOS_VM() : Sim()->getMimicOS();
+        int max_level = pf_os->getPageTable(core_id)->getMaxLevel();
 #ifdef DEBUG
         log_file << "[UTOPIA_PF_HANDLER] Maximum number of frames: " << max_level << std::endl;
 #endif

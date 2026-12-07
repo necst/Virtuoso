@@ -41,6 +41,7 @@ extern KNOB<UINT64> KnobStopAddress;
 extern KNOB<UINT64> KnobMaxThreads;
 extern KNOB<UINT64> KnobExtraePreLoaded;
 extern KNOB<BOOL> KnobTrackVMAs;
+extern KNOB<BOOL> KnobTrackMmaps;
 extern KNOB<BOOL> KnobRecordMultithreaded;
 
 # define KNOB_REPLAY_NAME "replay"
@@ -68,6 +69,7 @@ extern Sift::Mode current_mode;
 extern const bool verbose;
 extern std::unordered_map<ADDRINT, bool> routines;
 extern std::ofstream *vma_output;
+extern std::ofstream *mmap_output;
 
 
 

@@ -1,4 +1,5 @@
 #include "pwc.h"
+#include "revimapos.h"
 #include "stats.h"
 #include "config.hpp"
 #include <cmath>
@@ -9,11 +10,6 @@
 // #define DEBUG
 namespace ParametricDramDirectoryMSI
 {
-
-	UInt32 PWC::SIM_PAGE_SHIFT;
-	IntPtr PWC::SIM_PAGE_SIZE;
-	IntPtr PWC::SIM_PAGE_MASK;
-
 	PWC::PWC(String name, String cfgname, core_id_t core_id, UInt32 *associativities, UInt32 *entries, int _num_caches, ComponentLatency _access_latency, ComponentLatency _miss_latency, bool _perfect)
 		: m_core_id(core_id), access_latency(_access_latency), miss_latency(_miss_latency) // Assuming 8B granularity
 		  ,
@@ -27,6 +23,9 @@ namespace ParametricDramDirectoryMSI
 		for (int i = 0; i < num_caches; i++)
 		{
 
+			sets.push_back(entries[i]/associativities[i]);ways.push_back(associativities[i]);
+			m_access[i] = 0;
+			m_miss[i] = 0;
 			m_cache[i] = new Cache(name + "_L" + itostr((num_caches + 1) - i), cfgname, core_id, entries[i] / associativities[i], associativities[i], 8, "lru", CacheBase::PR_L1_CACHE, CacheBase::hash_t::HASH_MASK, NULL, NULL, true, page_sizes, 1);
 			registerStatsMetric(name + "_L" + itostr((num_caches + 1) - i), core_id, "access", &m_access[i]);
 			registerStatsMetric(name + "_L" + itostr((num_caches + 1) - i), core_id, "miss", &m_miss[i]);
@@ -35,6 +34,12 @@ namespace ParametricDramDirectoryMSI
 
 	bool PWC::lookup(IntPtr address, SubsecondTime now, bool allocate_on_miss, int level_index, bool count, IntPtr ppn)
 	{
+        auto *os=Sim()->getRevimapOS();
+        if(os && os->revisedPolicy() && epoch!=os->translationEpoch()) {
+            for(int c=0;c<num_caches;++c)for(unsigned set=0;set<sets[c];++set)for(unsigned way=0;way<ways[c];++way)
+                m_cache[c]->peekBlock(set,way)->invalidate();
+            epoch=os->translationEpoch();
+        }
 		bool hit;
 		// TODO model bitmap cache access here
 		hit = m_cache[level_index]->accessSingleLine(address, Cache::LOAD, NULL, 0, now, true);

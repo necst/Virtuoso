@@ -114,12 +114,13 @@ void FrontendSyscallModelBase <T>::doSyscall
       if (count > 0 && (fd == 1 || fd == 2)){
         //std::cerr << "[SNIPER_FRONTEND] Invoking Output in doSyscall" << std::endl;
         m_thread_data[threadid].output->Output(fd, buf, count);
-      
       }
    }
 
    if (m_options->get_emulate_syscalls() && m_thread_data[threadid].output)
    {
+      // std::cerr << "[FRONTEND] Emulating syscall: " << syscall_number << std::endl;
+
       switch(syscall_number)
       {
          // Handle SYS_clone child tid capture for proper pthread_join emulation.
@@ -203,6 +204,15 @@ void FrontendSyscallModelBase <T>::doSyscall
             break;
 
       }
+   }
+   else
+   {
+      //std::cerr << "[SNIPER_FRONTEND] Not emulating Syscall " << syscall_number << std::endl;
+      m_thread_data[threadid].last_syscall_number = syscall_number;
+      m_thread_data[threadid].last_syscall_emulated = false;
+      m_thread_data[threadid].output->Syscall(syscall_number, (char*)args, sizeof(args));
+
+      std::cerr << "[SNIPER_FRONTEND] Syscall " << syscall_number << " not emulated" << std::endl;
    }
 }
 

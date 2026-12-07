@@ -522,23 +522,23 @@ uint64_t Sift::Writer::Syscall(uint16_t syscall_number, const char *data, uint32
    // Try to send some extra logical2physical address mappings for data referenced by system call arguments.
    // Also try to read from the address first, if the mapping wasn't set up yet (never accessed before, or swapped out),
    // then this will cause a page fault that brings in the data.
-   intptr_t *args = (intptr_t*)data;
-   switch(syscall_number)
-   {
-      case SYS_futex:
-      {
-         force_read(reinterpret_cast<int*>(args[0]));
-         send_va2pa(args[0]);
-         break;
-      }
+   // intptr_t *args = (intptr_t*)data;
+   // switch(syscall_number)
+   // {
+   //    case SYS_futex:
+   //    {
+   //       force_read(reinterpret_cast<int*>(args[0]));
+   //       send_va2pa(args[0]);
+   //       break;
+   //    }
 
-      case SYS_write:
-      {
-         force_read(reinterpret_cast<int*>(args[1]));
-         send_va2pa(args[1]);
-         break;
-      }
-   }
+   //    case SYS_write:
+   //    {
+   //       force_read(reinterpret_cast<int*>(args[1]));
+   //       send_va2pa(args[1]);
+   //       break;
+   //    }
+   // }
 
    Record rec;
    rec.Other.zero = 0;
@@ -554,45 +554,47 @@ uint64_t Sift::Writer::Syscall(uint16_t syscall_number, const char *data, uint32
    output->write(data, size);
    output->flush();
 
-   initResponse();
+   return 1;
 
-   uint64_t retcode = 0;
-   while (true)
-   {
-      Record respRec;
-      response->read(reinterpret_cast<char*>(&respRec), sizeof(rec.Other));
-      if (response->fail())
-      {
-         return 1;
-      }
-      if (respRec.Other.zero != 0)
-      {
-         return 1;
-      }
+   // initResponse();
 
-      switch(respRec.Other.type)
-      {
-         case RecOtherSyscallResponse:
-            #if VERBOSE > 0
-            std::cerr << "[DEBUG:" << m_id << "] Read SyscallResponse" << std::endl;
-            #endif
-            if (respRec.Other.size != sizeof(retcode))
-            {
-               return 1;
-            }
-            response->read(reinterpret_cast<char*>(&retcode), sizeof(retcode));
-            return retcode;
-         case RecOtherMemoryRequest:
-            handleMemoryRequest(respRec);
-            break;
-	 case RecOtherShutdown:
-	    frontEndStop();
-	    break;
-      }
-   }
+   // uint64_t retcode = 0;
+   // while (true)
+   // {
+   //    Record respRec;
+   //    response->read(reinterpret_cast<char*>(&respRec), sizeof(rec.Other));
+   //    if (response->fail())
+   //    {
+   //       return 1;
+   //    }
+   //    if (respRec.Other.zero != 0)
+   //    {
+   //       return 1;
+   //    }
+
+   //    switch(respRec.Other.type)
+   //    {
+   //       case RecOtherSyscallResponse:
+   //          #if VERBOSE > 0
+   //          std::cerr << "[DEBUG:" << m_id << "] Read SyscallResponse" << std::endl;
+   //          #endif
+   //          if (respRec.Other.size != sizeof(retcode))
+   //          {
+   //             return 1;
+   //          }
+   //          response->read(reinterpret_cast<char*>(&retcode), sizeof(retcode));
+   //          return retcode;
+   //       case RecOtherMemoryRequest:
+   //          handleMemoryRequest(respRec);
+   //          break;
+	//  case RecOtherShutdown:
+	//     frontEndStop();
+	//     break;
+   //    }
+   // }
 
    // We should not get here
-   sift_assert(false);
+   // sift_assert(false);
 }
 
 int32_t Sift::Writer::Join(int32_t thread)

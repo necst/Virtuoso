@@ -20,28 +20,28 @@
 /* If you enable this flag, you will see debug messages that will help you understand the address translation process
  * This is useful for debugging purposes 
 */
-//#define DEBUG_MMU 
+// #define DEBUG_MMU 
 
 using namespace std;
 
 namespace ParametricDramDirectoryMSI
 {
 
-	MemoryManagementUnitVirt::MemoryManagementUnitVirt(Core *_core, MemoryManager *_memory_manager, ShmemPerfModel *_shmem_perf_model, String _name, MemoryManagementUnitBase *_nested_mmu)
-	: MemoryManagementUnitBase(_core, _memory_manager, _shmem_perf_model, _name, _nested_mmu), memory_manager(_memory_manager)
-	{
+	MemoryManagementUnitVirt::MemoryManagementUnitVirt(Core *_core, MemoryManager *_memory_manager, ShmemPerfModel *_shmem_perf_model, String _name, MemoryManagementUnitBase *_nested_mmu, int physical_page_size_bits)
+	: MemoryManagementUnitBase(_core, _memory_manager, _shmem_perf_model, _name, _nested_mmu), memory_manager(_memory_manager), m_physical_page_size_bits(physical_page_size_bits)
+	{ 
 		std::cout << std::endl;
-		std::cout << "[MMU] Initializing Virt MMU for core " << core->getId() << std::endl;
+		std::cout << "[MMU VIRT] Initializing Virt MMU for core " << core->getId() << std::endl;
 		// mmu_N.log is the log file for the MMU of core N
 		log_file = std::ofstream();
-		log_file_name = "mmu.log." + std::to_string(core->getId());
+		log_file_name = "mmu_virt.log." + std::to_string(core->getId());
+		log_file_name = std::string(Sim()->getConfig()->getOutputDirectory().c_str()) + "/" + log_file_name;
 		log_file.open(log_file_name.c_str());
 
 		instantiatePageTableWalker(); // This instantiates the page table walker
 		instantiateTLBSubsystem(); // This instantiates the TLB hierarchy
 		registerMMUStats(); // This instantiates the MMU stats
 		std::cout << std::endl;
-
 	}
 
 	MemoryManagementUnitVirt::~MemoryManagementUnitVirt()
@@ -54,9 +54,7 @@ namespace ParametricDramDirectoryMSI
 
 	void MemoryManagementUnitVirt::instantiatePageTableWalker()
 	{
-		String mimicos_name = Sim()->getMimicOS_VM()->getName();
 		pt_walkers = new MSHR(Sim()->getCfg()->getInt("perf_model/"+name+"/page_table_walkers"));
-			
 	}
 
 	void MemoryManagementUnitVirt::instantiateTLBSubsystem()
@@ -73,7 +71,7 @@ namespace ParametricDramDirectoryMSI
 		registerStatsMetric(name, core->getId(), "num_page_table_walks", &translation_stats.num_page_table_walks);
 		registerStatsMetric(name, core->getId(), "num_translations", &translation_stats.num_translations);
 		registerStatsMetric(name, core->getId(), "total_translation_latency", &translation_stats.total_translation_latency);
-		registerStatsMetric(name, core->getId(), "total_walk_latency", &translation_stats.total_walk_latency);
+		registerStatsMetric(name, core->getId(), "total_table_walk_latency", &translation_stats.total_walk_latency);
 		registerStatsMetric(name, core->getId(), "total_tlb_latency", &translation_stats.total_tlb_latency);
 
 		// Statistics for TLB subsystem
@@ -91,10 +89,8 @@ namespace ParametricDramDirectoryMSI
 
 #ifdef DEBUG_MMU
 		log_file << std::endl;
-		log_file << "[MMU] ---- Starting address translation for virtual address: " << address <<  " ---- at time " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
+		log_file << "[MMU VIRT] ---- Starting address translation for virtual address: " << address <<  " ---- at time " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
 #endif
-
-		IntPtr final_addr;
 
 		SubsecondTime time = shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD); 
 
@@ -114,13 +110,13 @@ namespace ParametricDramDirectoryMSI
 		CacheBlockInfo *tlb_block_info = NULL; // This is the block info that we get from the TLB lookup
 		
 		int hit_level = -1;
-		int page_size = 12; // This is the page size in bits (4KB). This variable will reflect if the virtual address is mapped to a 4KB page or a 2MB page
+		int page_size = m_physical_page_size_bits;
 		
 		// We iterate through the TLB hierarchy to find if there is a TLB hit
 		for (UInt32 i = 0; i < tlbs.size(); i++)
 		{
 #ifdef DEBUG_MMU
-			log_file << "[MMU] Searching TLB at level: " << i << std::endl;
+			log_file << "[MMU VIRT] Searching TLB at level: " << i << std::endl;
 #endif
 			for (UInt32 j = 0; j < tlbs[i].size(); j++)
 			{
@@ -161,7 +157,7 @@ namespace ParametricDramDirectoryMSI
 			if (hit) // We search every TLB in the level until we find a hit but we break if we find a hit in the level 
 			{
 #ifdef DEBUG_MMU
-			log_file << "[MMU] TLB Hit at level: " << hit_level << " at TLB " << hit_tlb->getName() << std::endl;
+			log_file << "[MMU VIRT] TLB Hit at level: " << hit_level << " at TLB " << hit_tlb->getName() << std::endl;
 #endif
 				break;
 			}
@@ -174,7 +170,7 @@ namespace ParametricDramDirectoryMSI
 		if (hit)
 		{
 			#ifdef DEBUG_MMU
-				log_file << "[MMU] TLB Hit ? " << hit << " at level: " << hit_level << " at TLB: " << hit_tlb->getName() << std::endl;
+				log_file << "[MMU VIRT] TLB Hit ? " << hit << " at level: " << hit_level << " at TLB: " << hit_tlb->getName() << std::endl;
 			#endif
 			
 			if (instruction)
@@ -192,7 +188,7 @@ namespace ParametricDramDirectoryMSI
 					tlb_latency[i] = max(tlbs[i][j]->getLatency(), tlb_latency[i]);
 				}
 #ifdef DEBUG_MMU
-				log_file << "[MMU] Charging TLB Latency: " << tlb_latency[i] << " at level: " << i << std::endl;
+				log_file << "[MMU VIRT] Charging TLB Latency: " << tlb_latency[i] << " at level: " << i << std::endl;
 #endif
 				translation_stats.total_tlb_latency += tlb_latency[i];
 				translation_stats.tlb_latency_per_level[i] += tlb_latency[i];
@@ -208,7 +204,7 @@ namespace ParametricDramDirectoryMSI
 					translation_stats.tlb_latency_per_level[hit_level] += hit_tlb->getLatency();
 
 #ifdef DEBUG_MMU
-					log_file << "[MMU] Charging TLB Hit Latency: " << hit_tlb->getLatency() << " at level: " << hit_level << std::endl;
+					log_file << "[MMU VIRT] Charging TLB Hit Latency: " << hit_tlb->getLatency() << " at level: " << hit_level << std::endl;
 #endif
 				}
 			}
@@ -218,7 +214,7 @@ namespace ParametricDramDirectoryMSI
 			// @kanellok: Be very careful if you want to play around with the timing model
 			shmem_perf_model->setElapsedTime(ShmemPerfModel::_USER_THREAD, time + charged_tlb_latency); 
 			#ifdef DEBUG_MMU
-				log_file << "[MMU] New time after charging TLB latency: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
+				log_file << "[MMU VIRT] New time after charging TLB latency: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
 			#endif
 
 		}
@@ -228,7 +224,7 @@ namespace ParametricDramDirectoryMSI
 		if (!hit)
 		{
 #ifdef DEBUG_MMU
-		log_file << "[MMU] TLB Miss" << std::endl;
+		log_file << "[MMU VIRT] TLB Miss" << std::endl;
 #endif
 			for (UInt32 i = 0; i < tlbs.size(); i++) 
 			{
@@ -237,7 +233,7 @@ namespace ParametricDramDirectoryMSI
 					tlb_latency[i] = max(tlbs[i][j]->getLatency(), tlb_latency[i]);
 				}
 #ifdef DEBUG_MMU
-				log_file << "[MMU] Charging TLB Latency: " << tlb_latency[i] << " at level: " << i << std::endl;
+				log_file << "[MMU VIRT] Charging TLB Latency: " << tlb_latency[i] << " at level: " << i << std::endl;
 #endif
 				translation_stats.total_tlb_latency += tlb_latency[i];
 				charged_tlb_latency += tlb_latency[i];
@@ -246,7 +242,7 @@ namespace ParametricDramDirectoryMSI
 			// We progress the time by the charged TLB latency so that the PTW starts after the TLB latency
 			shmem_perf_model->setElapsedTime(ShmemPerfModel::_USER_THREAD, time + charged_tlb_latency);
 			#ifdef DEBUG_MMU
-				log_file << "[MMU] New time after charging TLB latency: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
+				log_file << "[MMU VIRT] New time after charging TLB latency: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
 			#endif
 		}
 
@@ -255,7 +251,7 @@ namespace ParametricDramDirectoryMSI
 		SubsecondTime total_walk_latency = SubsecondTime::Zero();
 		
 		// This is the physical page number that we will get from the PTW
-		IntPtr ppn_result;
+		IntPtr ppn_result = -2;
 
 		// We only trigger the PTW if there was a TLB miss
 		if (!hit)
@@ -275,17 +271,32 @@ namespace ParametricDramDirectoryMSI
 			// We switch the time to the time when the PT walker is allocated so that we start the PTW at that time
 			shmem_perf_model->setElapsedTime(ShmemPerfModel::_USER_THREAD, time_for_pt + delay);
 			#ifdef DEBUG_MMU
-				log_file << "[MMU] New time after charging the PT walker allocation delay: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
+				log_file << "[MMU VIRT] New time after charging the PT walker allocation delay: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
 			#endif
 
 			int app_id = core->getThread()->getAppId();
-			PageTable* guest_page_table = Sim()->getMimicOS_VM()->getPageTable(app_id);
-			PageTable* host_page_table = Sim()->getMimicOS()->getPageTable(app_id);
+			PageTable* guest_page_table; // = Sim()->getMimicOS_VM()->getPageTable(app_id);
+			PageTable* host_page_table; // = Sim()->getMimicOS()->getPageTable(app_id);
+			if (Sim()->isRevimapRunning()) {
+				guest_page_table = Sim()->getRevimapOS_VM()->getPageTable(app_id, address);
+				host_page_table = nullptr;
+			} else {
+				guest_page_table = Sim()->getMimicOS_VM()->getPageTable(app_id);
+				host_page_table = Sim()->getMimicOS()->getPageTable(app_id);
+			}
+
+			#ifdef DEBUG_MMU
+				log_file << "[MMU VIRT] Performing PTW for address: " << address << std::endl;
+			#endif
 
 			// @hsongara: Perform gL4 to gL1
 			const bool restart_walk = true;
 			auto ptw_result = performPTW(address, modeled, count, false, eip, lock, guest_page_table, restart_walk);
 			SubsecondTime total_ptw_latency = get<0>(ptw_result);
+
+			#ifdef DEBUG_MMU
+				log_file << "[MMU VIRT] PTW latency: " << total_ptw_latency << std::endl;
+			#endif
 
 			// @hsongara: Charge PTW latency
 			shmem_perf_model->setElapsedTime(ShmemPerfModel::_USER_THREAD, time_for_pt + delay + total_ptw_latency);
@@ -293,30 +304,69 @@ namespace ParametricDramDirectoryMSI
 			// @hsongara: Translate gPA to an hPA
 			IntPtr gppn_result = get<2>(ptw_result);
 			int page_size_in_bytes = pow(2, page_size);
-			int base_page_size_in_bytes = pow(2, 12);
+			int base_page_size_in_bytes = pow(2, m_physical_page_size_bits);
 			IntPtr gpa_addr = (gppn_result * base_page_size_in_bytes) + (address % page_size_in_bytes);
 
-			// For the gPA to hPA translation only 2 levels are cached
-			MemoryManagementUnit* nested_mmu_cast = dynamic_cast<MemoryManagementUnit*>(nested_mmu);
-			int m_pwc_max_level = nested_mmu_cast->getMaxPWCLevel();
-			nested_mmu_cast->setMaxPWCLevel(2);
+			#ifdef DEBUG_MMU
+				log_file << "[MMU VIRT] gPA: " << gpa_addr << std::endl;
+				log_file << "[MMU VIRT] gPPN: " << gppn_result << std::endl;
+			#endif
+
+			int m_pwc_max_level = 0;
+			if (Sim()->isRevimapRunning()) {
+				gpa_addr = Sim()->getRevimapOS()->getVirtualMemoryRemapper().remap_simple_address(gpa_addr);
+
+				// For the gPA to hPA translation only 2 levels are cached
+				MemoryManagementUnitRevimap* nested_mmu_cast = dynamic_cast<MemoryManagementUnitRevimap*>(nested_mmu);
+				m_pwc_max_level = nested_mmu_cast->getMaxPWCLevel(gpa_addr);
+				nested_mmu_cast->setMaxPWCLevel(2, gpa_addr);
+			} else {
+				// For the gPA to hPA translation only 2 levels are cached
+				MemoryManagementUnit* nested_mmu_cast = dynamic_cast<MemoryManagementUnit*>(nested_mmu);
+				if (nested_mmu_cast) {
+					m_pwc_max_level = nested_mmu_cast->getMaxPWCLevel();
+					nested_mmu_cast->setMaxPWCLevel(2);
+				}
+			}
+
+			#ifdef DEBUG_MMU
+				log_file << "[MMU VIRT] Performing gPA PTW for address: " << gpa_addr << std::endl;
+			#endif
+
+			if (Sim()->isRevimapRunning()) {
+				host_page_table = Sim()->getRevimapOS_VM()->getPageTable(app_id, gpa_addr);
+			}
 
 			auto gpa_ptw_result = nested_mmu->performPTW(gpa_addr, modeled, count, false, eip, lock, host_page_table, restart_walk);
 			SubsecondTime total_gpa_ptw_latency = get<0>(gpa_ptw_result);
-			IntPtr ppn_result = get<2>(gpa_ptw_result);
-			nested_mmu_cast->setMaxPWCLevel(m_pwc_max_level);	// Reset the max PWC level
+
+			if (Sim()->isRevimapRunning()) {
+				MemoryManagementUnitRevimap* nested_mmu_cast = dynamic_cast<MemoryManagementUnitRevimap*>(nested_mmu);
+				nested_mmu_cast->setMaxPWCLevel(m_pwc_max_level, gpa_addr);	// Reset the max PWC level
+			} else {
+				MemoryManagementUnit* nested_mmu_cast = dynamic_cast<MemoryManagementUnit*>(nested_mmu);
+				if (nested_mmu_cast) {
+					nested_mmu_cast->setMaxPWCLevel(m_pwc_max_level);	// Reset the max PWC level
+				}
+			}
+
+			#ifdef DEBUG_MMU
+				log_file << "[MMU VIRT] gPA PTW latency: " << total_gpa_ptw_latency << std::endl;
+			#endif
 
 			// @hsongara: Charge gPA PTW latency
 			shmem_perf_model->setElapsedTime(ShmemPerfModel::_USER_THREAD, time_for_pt + delay + total_ptw_latency + total_gpa_ptw_latency);
 
-			if (count)
-				translation_stats.total_walk_latency += delay + total_ptw_latency + total_gpa_ptw_latency;
+			if (count) {
+				total_walk_latency = delay + total_ptw_latency + total_gpa_ptw_latency;
+				translation_stats.total_walk_latency += total_walk_latency;
+			}
 
 			pt_walker_entry.completion_time = time_for_pt + delay + total_ptw_latency + total_gpa_ptw_latency;
 			pt_walkers->allocate(pt_walker_entry);
 
 			#ifdef DEBUG_MMU
-				log_file << "[MMU] New time after charging the PT walker completion time: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
+				log_file << "[MMU VIRT] New time after charging the PT walker completion time: " << shmem_perf_model->getElapsedTime(ShmemPerfModel::_USER_THREAD) << std::endl;
 			#endif
 		}
 		else
@@ -329,7 +379,7 @@ namespace ParametricDramDirectoryMSI
 		}
 
 #ifdef DEBUG_MMU
-		log_file << "[MMU] Total Walk Latency: " << total_walk_latency << std::endl;
+		log_file << "[MMU VIRT] Total Walk Latency: " << total_walk_latency << std::endl;
 #endif
 
 		// @hsongara: TLB allocate on miss
@@ -340,7 +390,7 @@ namespace ParametricDramDirectoryMSI
 		else
 			tlbs = tlb_subsystem->getDataPath();
 
-		std::map<int, vector<tuple<IntPtr, int>>> evicted_translations;
+		std::map<int, vector<tuple<IntPtr, int, IntPtr>>> evicted_translations;
 
 		// We need to allocate the entry in every "allocate on miss" TLB
 
@@ -350,7 +400,7 @@ namespace ParametricDramDirectoryMSI
 		{
 			tlb_levels = tlbs.size() - 1;
 #ifdef DEBUG_MMU
-			log_file << "[MMU] Prefetching is enabled" << std::endl;
+			log_file << "[MMU VIRT] Prefetching is enabled" << std::endl;
 #endif
 		}
 
@@ -363,32 +413,32 @@ namespace ParametricDramDirectoryMSI
 				// We need to check if there are any evicted translations from the previous level and allocate them
 				if ((i > 0) && (evicted_translations[i - 1].size() != 0))
 				{
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 #ifdef DEBUG_MMU
-					log_file << "[MMU] There are evicted translations from level: " << i - 1 << std::endl;
+					log_file << "[MMU VIRT] There are evicted translations from level: " << i - 1 << std::endl;
 #endif
 					// iterate through the evicted translations and allocate them in the current TLB
 					for (UInt32 k = 0; k < evicted_translations[i - 1].size(); k++)
 					{
 #ifdef DEBUG_MMU
-						log_file << "[MMU] Evicted Translation: " << get<0>(evicted_translations[i - 1][k]) << std::endl;
+						log_file << "[MMU VIRT] Evicted Translation: " << get<0>(evicted_translations[i - 1][k]) << std::endl;
 #endif
 						// We need to check if the TLB supports the page size of the evicted translation
-						if (tlbs[i][j]->supportsPageSize(page_size))
+						if (tlbs[i][j]->supportsPageSize(get<1>(evicted_translations[i - 1][k])))
 						{
 #ifdef DEBUG_MMU
-							log_file << "[MMU] Allocating evicted entry in TLB: Level = " << i << " Index =  " << j << std::endl;
+							log_file << "[MMU VIRT] Allocating evicted entry in TLB: Level = " << i << " Index =  " << j << std::endl;
 #endif
 
-							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), ppn_result);
+							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), get<2>(evicted_translations[i - 1][k]));
 
 							// If the allocation was successful and we have an evicted translation, 
 							// we need to add it to the evicted translations vector for
 
 							if (get<0>(result) == true)
 							{
-								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 							}
 						}
 					}
@@ -399,19 +449,20 @@ namespace ParametricDramDirectoryMSI
 				// 2) The TLB is an "allocate on miss" TLB
 				// 3) There was a TLB miss or the TLB hit was at a higher level and you need to allocate the translation in the current level
 				
-				if (tlbs[i][j]->supportsPageSize(page_size) && tlbs[i][j]->getAllocateOnMiss() && (!hit || (hit && hit_level > i)))
+				if (tlbs[i][j]->supportsPageSize(page_size) && tlbs[i][j]->getAllocateOnMiss() && (!hit || (hit && hit_level > i)) && ppn_result != -2UL)
 				{
 					
 #ifdef DEBUG_MMU
-					log_file << "[MMU] " << tlbs[i][j]->getName() << " supports page size: " << page_size << std::endl;
-					log_file << "[MMU] Allocating in TLB: Level = " << i << " Index = " << j << " with page size: " << page_size << " and VPN: " << (address >> page_size) << std::endl;
+					log_file << "[MMU VIRT] " << tlbs[i][j]->getName() << " supports page size: " << page_size << std::endl;
+					log_file << "[MMU VIRT] Allocating in TLB: Level = " << i << " Index = " << j << " with page size: " << page_size << " and VPN: " << (address >> page_size) << std::endl;
 #endif
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
+					assert (ppn_result != -2UL);
 					result = tlbs[i][j]->allocate(address, time, count, lock, page_size, ppn_result);
 					if (get<0>(result) == true)
 					{
-						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 					}
 				}
 
@@ -423,9 +474,16 @@ namespace ParametricDramDirectoryMSI
 		translation_stats.total_translation_latency += total_translation_latency;
 
 		int page_size_in_bytes = pow(2, page_size);
-		int base_page_size_in_bytes = pow(2, 12);
+		int base_page_size_in_bytes = pow(2, m_physical_page_size_bits);
 
 		IntPtr final_physical_address = (ppn_result * base_page_size_in_bytes) + (address % page_size_in_bytes);
+
+		#ifdef DEBUG_MMU
+			log_file << "[MMU VIRT] Final Physical Address: " << final_physical_address << std::endl;
+			log_file << "[MMU VIRT] Total Translation Latency: " << total_translation_latency << std::endl;
+			log_file << "[MMU VIRT] Total TLB Latency: " << charged_tlb_latency << std::endl;
+			log_file << "[MMU VIRT] Total Walk Latency: " << total_walk_latency << std::endl;
+		#endif
 
 		// We return the total translation latency and the physical address
 		return final_physical_address;
@@ -485,7 +543,7 @@ namespace ParametricDramDirectoryMSI
 #ifdef DEBUG_MMU
 			log_file_mmu << "[MMU_VIRT] Cache hit where: " << HitWhereString(hit_where) << std::endl;
 #endif
-			if (HitWhereString(hit_where) == "dram-local")
+			if (strcmp(HitWhereString(hit_where), "dram-local") == 0)
 				dram_accesses_during_last_walk++;
 		}
 

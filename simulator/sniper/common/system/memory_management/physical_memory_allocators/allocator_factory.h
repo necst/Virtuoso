@@ -1,15 +1,17 @@
 #pragma once
 #include "baseline_allocator.h"
+#include "parametric_baseline_allocator.h"
+#include "reservation_allocator.h"
 #include "reserve_thp.h"
 #include "simulator.h"
-#include "eager_paging.h"
 #include "config.hpp"
 #include "physical_memory_allocator.h"
+#include "utopia.h"
 
 class AllocatorFactory
 {
 public:
-    static PhysicalMemoryAllocator* createAllocator(String mimicos_name){
+    static PhysicalMemoryAllocator* createAllocator(String mimicos_name, bool is_guest = false){
 
         String allocator_name = Sim()->getCfg()->getString("perf_model/"+mimicos_name+"/memory_allocator_name");
         String allocator_type = Sim()->getCfg()->getString("perf_model/"+mimicos_name+"/memory_allocator_type");
@@ -24,7 +26,22 @@ public:
             String frag_type = Sim()->getCfg()->getString("perf_model/"+allocator_name+"/frag_type");
             int max_order = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/max_order");
             return new BaselineAllocator(allocator_name, memory_size, max_order, kernel_size, frag_type);
-        
+        }
+        else if (allocator_type == "parametric_baseline")
+        {
+            String frag_type = Sim()->getCfg()->getString("perf_model/"+allocator_name+"/frag_type");
+            int max_order = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/max_order");
+            int physical_page_size = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/physical_page_size");
+            int physical_large_page_size = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/physical_large_page_size");
+            return new ParametricBaselineAllocator(allocator_name, memory_size, max_order, kernel_size, physical_page_size, physical_large_page_size, frag_type);
+        }
+        else if (allocator_type == "reservation_allocator")
+        {
+            String frag_type = Sim()->getCfg()->getString("perf_model/"+allocator_name+"/frag_type");
+            int max_order = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/max_order");
+            int physical_page_size = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/physical_page_size");
+            int physical_large_page_size = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/physical_large_page_size");
+            return new ReservationAllocator(allocator_name, memory_size, max_order, kernel_size, physical_page_size, physical_large_page_size, frag_type);
         }
         else if (allocator_type == "reserve_thp"){ // Based on FreeBSD's reservation-based THP allocator
 
@@ -38,16 +55,9 @@ public:
 
             String frag_type = Sim()->getCfg()->getString("perf_model/"+allocator_name+"/frag_type");
             int max_order = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/max_order");
-            return new Utopia(allocator_name, memory_size, max_order, kernel_size, frag_type);
+            return new Utopia(allocator_name, memory_size, max_order, kernel_size, frag_type, is_guest);
 
-        }
-        else if (allocator_type == "eager_paging"){
-            String frag_type = Sim()->getCfg()->getString("perf_model/"+allocator_name+"/frag_type");
-            int max_order = Sim()->getCfg()->getInt("perf_model/"+allocator_name+"/max_order");
-            return new EagerPagingAllocator(allocator_name, memory_size, max_order, kernel_size, frag_type);
-        }
-
-        else{
+        } else {
             std::cout << "[Sniper] Allocator not found" << std::endl;
             return nullptr;
         }

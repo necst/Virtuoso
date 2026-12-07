@@ -94,7 +94,7 @@ template <typename T> class OptionsBase
   uint64_t flow_control_ff;
   
   /// Frontend and backend communicate over the network
-  bool ssh;
+  bool ssh = false;
 };
 
 // TODO Change name from options to config or something similar

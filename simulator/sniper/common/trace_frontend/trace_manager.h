@@ -7,8 +7,13 @@
 #include "_thread.h"
 
 #include <vector>
+#include <map>
+#include <array>
+#include <set>
+#include "subsecond_time.h"
 
 class TraceThread;
+class Thread;
 
 class TraceManager
 {
@@ -52,6 +57,37 @@ class TraceManager
       std::vector<String> m_responsefiles;
       String m_trace_prefix;
       Lock m_lock;
+      struct OfflineDependency { UInt64 at; thread_id_t remote; UInt64 count; };
+      bool m_offline = false;
+      std::vector<std::vector<OfflineDependency>> m_dependencies;
+      std::vector<size_t> m_dependency_index;
+      std::vector<std::map<UInt64, SubsecondTime>> m_milestones;
+      std::vector<UInt64> m_progress;
+      std::vector<bool> m_waiting;
+      struct OfflineMap {
+         thread_id_t tid; UInt64 at; unsigned syscall;
+         std::array<uint64_t,6> args; uint64_t result;
+         std::map<thread_id_t,UInt64> cuts;
+         std::set<thread_id_t> arrived;
+         SubsecondTime time=SubsecondTime::Zero();
+      };
+      std::vector<OfflineMap> m_mapping_events;
+      size_t m_mapping_index = 0;
+      std::vector<std::vector<size_t>> m_thread_maps;
+      std::vector<size_t> m_thread_map_index;
+      std::vector<bool> m_waiting_map;
+      std::vector<std::vector<UInt64>> m_checkpoints;
+      std::vector<size_t> m_checkpoint_index;
+
+      struct OfflinePhasePoint {
+         std::string phase;
+         UInt64 count;
+         core_id_t core = INVALID_CORE_ID;
+         std::map<std::string, UInt64> metrics;
+      };
+      std::vector<std::vector<OfflinePhasePoint>> m_phase_points;
+      std::vector<size_t> m_phase_index;
+      void writeOfflinePhases();
 
       String getFifoName(app_id_t app_id, UInt64 thread_num, bool response, bool create);
       thread_id_t newThread(app_id_t app_id, bool first, bool init_fifo, bool spawn, SubsecondTime time, thread_id_t creator_thread_id);
@@ -69,6 +105,10 @@ class TraceManager
       void run();
       void cleanup();
       void setupTraceFiles(int index);
+      bool offline() const { return m_offline; }
+      void offlineCheckpoint(Thread *thread, UInt64 count);
+      bool offlinePhaseDue(thread_id_t tid, UInt64 count) const;
+      void offlinePhaseCheckpoint(Thread *thread, UInt64 count);
       thread_id_t createThread(app_id_t app_id, SubsecondTime time, thread_id_t creator_thread_id);
       app_id_t createApplication(SubsecondTime time, thread_id_t creator_thread_id);
       app_id_t createTraceBasedApplication(SubsecondTime time, char* trace, thread_id_t creator_thread_id);

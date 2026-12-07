@@ -35,6 +35,7 @@ namespace ParametricDramDirectoryMSI
         int size = Sim()->getCfg()->getInt("perf_model/spec_tlb/size");            // Size of the TLB
         int assoc = Sim()->getCfg()->getInt("perf_model/spec_tlb/assoc");          // Associativity of the TLB
         int page_sizes = Sim()->getCfg()->getInt("perf_model/spec_tlb/page_size"); // Number of different page sizes
+        int va_space_bit_length = Sim()->getCfg()->getInt("perf_model/spec_tlb/va_space_bit_length"); // Virtual address space bit length
 
         // Dynamically allocate memory for page_size_list based on the number of page sizes
         int *page_size_list = (int *)malloc(sizeof(int) * (page_sizes));
@@ -65,7 +66,8 @@ namespace ParametricDramDirectoryMSI
             page_size_list,           // List of page sizes
             page_sizes,               // Number of page sizes
             type,                     // Type of the TLB
-            false                     // Whether to allocate on miss (this option is currently unused)
+            false,                    // Whether to allocate on miss (this option is currently unused)
+            va_space_bit_length       // Virtual address space bit length
         );
     }
 

@@ -12,7 +12,7 @@
 #include "stats.h"
 #include "mimicos.h"
 
-//#define DEBUG_MMU
+// #define DEBUG_MMU
 
 namespace ParametricDramDirectoryMSI
 {
@@ -344,22 +344,27 @@ namespace ParametricDramDirectoryMSI
 			log_file_mmu << std::endl;
 			log_file_mmu << "[MMU_BASE]-------------- Starting PTW for address: " << address << std::endl;
 #endif
-			auto ptw_result = page_table->initializeWalk(address, count, is_prefetch, restart_walk);
+			auto ptw_result = page_table->initializeWalkForCore(core->getId(), address, count, is_prefetch, restart_walk);
 
+#ifdef DEBUG_MMU
+			log_file_mmu << "[MMU_BASE] Got " << get<1>(ptw_result).size() << " addresses to access" << std::endl;
+#endif
 			
-
 			// We will filter out the re-walked addresses which anyways either hit in the PWC or are redundant
 			accessedAddresses visited_pts = get<1>(ptw_result);
 			std::sort(visited_pts.begin(), visited_pts.end());
 			visited_pts.erase(std::unique(visited_pts.begin(), visited_pts.end()), visited_pts.end());
 
+#ifdef DEBUG_MMU
+			log_file_mmu << "[MMU_BASE] We accessed " << visited_pts.size() << " addresses" << std::endl;
+#endif
 
 			ptw_result = make_tuple(get<0>(ptw_result), visited_pts, get<2>(ptw_result), get<3>(ptw_result), get<4>(ptw_result));
 
 			// Filter the PTW result based on the page table type
 			// This filtering is necessary to remove any redundant accesses that may hit in the PWC
 
-			if ((page_table->getType() == "radix") && (nested_mmu == nullptr))
+			if ((page_table->getType() == "radix" || page_table->getType() == "radix_parametric") && (nested_mmu == nullptr))
 			{
 				ptw_result = filterPTWResult(ptw_result, page_table, count);
 			}

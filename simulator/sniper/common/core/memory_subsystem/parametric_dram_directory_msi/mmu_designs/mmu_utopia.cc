@@ -15,7 +15,7 @@
 #include <fstream>
 #include <algorithm>
 
-#define DEBUG_MMU
+// #define DEBUG_MMU
 
 using namespace std;
 
@@ -60,11 +60,11 @@ namespace ParametricDramDirectoryMSI
 		
 		// Retrieve the name of the mimic OS (e.g., Utopia, Linux, etc.)
 		String mimicos_name = Sim()->getMimicOS()->getName();
-		String page_table_type = Sim()->getCfg()->getString("perf_model/" + mimicos_name + "/page_table_type");
+		page_table_type = std::string(Sim()->getCfg()->getString("perf_model/" + mimicos_name + "/page_table_type").c_str());
 		String page_table_name = Sim()->getCfg()->getString("perf_model/" + mimicos_name + "/page_table_name");
 
 		// Only configure PWC if the page table type is "radix"
-		if (page_table_type == "radix")
+		if (page_table_type == "radix" || page_table_type == "radix_parametric")
 		{
 			// Retrieve how many levels the page table has from the config.
 			int levels = Sim()->getCfg()->getInt("perf_model/" + mimicos_name + "/" + page_table_name + "/levels");
@@ -224,7 +224,6 @@ namespace ParametricDramDirectoryMSI
 
 		IntPtr ppn_result = 0;			   // Holds the final physical page number
 		int page_size = -1;				   // The actual page size used for this address
-		bool allocated_in_restseg = false; // Track if the allocation for the translation is in RestSeg
 
 #ifdef DEBUG_MMU
 		log_file << std::endl;
@@ -394,6 +393,7 @@ namespace ParametricDramDirectoryMSI
 			if (count)
 			{
 				translation_stats.total_tlb_latency_on_tlb_hit += charged_tlb_latency;
+				translation_stats.total_translation_latency += charged_tlb_latency;
 				translation_stats.data_in_tlb++;
 			}
 		}
@@ -789,7 +789,7 @@ namespace ParametricDramDirectoryMSI
 		else
 			tlbs = tlb_subsystem->getDataPath();
 
-		std::map<int, vector<tuple<IntPtr, int>>> evicted_translations;
+		std::map<int, vector<tuple<IntPtr, int, IntPtr>>> evicted_translations;
 
 		// We need to allocate the entry in every "allocate on miss" TLB
 
@@ -812,7 +812,7 @@ namespace ParametricDramDirectoryMSI
 				// We need to check if there are any evicted translations from the previous level and allocate them
 				if ((i > 0) && (evicted_translations[i - 1].size() != 0))
 				{
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 #ifdef DEBUG_MMU
 					log_file << "[MMU] There are evicted translations from level: " << i - 1 << std::endl;
@@ -824,20 +824,20 @@ namespace ParametricDramDirectoryMSI
 						log_file << "[MMU] Evicted Translation: " << get<0>(evicted_translations[i - 1][k]) << std::endl;
 #endif
 						// We need to check if the TLB supports the page size of the evicted translation
-						if (tlbs[i][j]->supportsPageSize(page_size))
+						if (tlbs[i][j]->supportsPageSize(get<1>(evicted_translations[i - 1][k])))
 						{
 #ifdef DEBUG_MMU
 							log_file << "[MMU] Allocating evicted entry in TLB: Level = " << i << " Index =  " << j << std::endl;
 #endif
 
-							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), ppn_result);
+							result = tlbs[i][j]->allocate(get<0>(evicted_translations[i - 1][k]), time, count, lock, get<1>(evicted_translations[i - 1][k]), get<2>(evicted_translations[i - 1][k]));
 
 							// If the allocation was successful and we have an evicted translation, 
 							// we need to add it to the evicted translations vector for
 
 							if (get<0>(result) == true)
 							{
-								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+								evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 							}
 						}
 					}
@@ -855,12 +855,12 @@ namespace ParametricDramDirectoryMSI
 					log_file << "[MMU] " << tlbs[i][j]->getName() << " supports page size: " << page_size << std::endl;
 					log_file << "[MMU] Allocating in TLB: Level = " << i << " Index = " << j << " with page size: " << page_size << " and VPN: " << (address >> page_size) << std::endl;
 #endif
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 					result = tlbs[i][j]->allocate(address, time, count, lock, page_size, ppn_result);
 					if (get<0>(result) == true)
 					{
-						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result)));
+						evicted_translations[i].push_back(make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 					}
 				}
 
@@ -899,7 +899,6 @@ namespace ParametricDramDirectoryMSI
 		Utopia *m_utopia = (Utopia *)Sim()->getMimicOS()->getMemoryAllocator();
 		RestSeg *restseg;
 		bool tag_match_skip = false;
-		bool restsegwalk_skip = false;
 		int page_size = -1;
 		bool restseg_hit = false;
 
@@ -1025,7 +1024,6 @@ namespace ParametricDramDirectoryMSI
 	PTWResult MemoryManagementUnitUtopia::filterPTWResult(PTWResult ptw_result, PageTable *page_table, bool count)
 	{
 		accessedAddresses ptw_accesses;
-		bool pwc_hit = false;
 
 		if (m_pwc_enabled)
 		{
@@ -1036,8 +1034,6 @@ namespace ParametricDramDirectoryMSI
 			{
 				bool pwc_hit = false;
 				int level = get<1>(original_ptw_accesses[i]);
-				PageTableRadix *page_table_radix = dynamic_cast<PageTableRadix *>(page_table);
-				int levels = page_table_radix->getMaxLevel();
 				IntPtr pwc_address = get<2>(original_ptw_accesses[i]);
 
 #ifdef DEBUG_MMU

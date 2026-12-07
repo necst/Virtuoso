@@ -62,13 +62,13 @@ private:
 	/* Reuse prediction implementation */
 	/* 0, 1-2, 3-5, 5-10, >10 */
 
-	UInt64 data_reuse[5];
-	UInt64 metadata_reuse[5];
-	UInt64 tlb_reuse[5];
+	UInt64 data_reuse[5] = {};
+	UInt64 metadata_reuse[5] = {};
+	UInt64 tlb_reuse[5] = {};
 
-	UInt64 data_util[8];
-	UInt64 metadata_util[8];
-	UInt64 tlb_util[8];
+	UInt64 data_util[9] = {}; // 0 through 8 used words
+	UInt64 metadata_util[9] = {}; // 0 through 8 used words
+	UInt64 tlb_util[9] = {}; // 0 through 8 used words
 
 #ifdef ENABLE_SET_USAGE_HIST
 	UInt64 *m_set_usage_hist;

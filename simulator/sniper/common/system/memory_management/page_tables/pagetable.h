@@ -9,6 +9,7 @@
 #include <random>
 #include "pwc.h"
 #include <bitset>
+#include <mutex>
 
 // #define DEBUG
 using namespace std;
@@ -25,6 +26,7 @@ namespace ParametricDramDirectoryMSI
 
 	protected:
 		int core_id;
+		int walk_core_id;
 		String name;
 		String type;
 		int *m_page_size_list;
@@ -38,12 +40,30 @@ namespace ParametricDramDirectoryMSI
 			this->m_page_sizes = page_sizes;
 			this->m_page_size_list = page_size_list;
 			this->core_id = core_id;
+			this->walk_core_id = core_id;
 			this->name = name;
 			this->is_guest = is_guest;
 			this->type = type;
 		};
 
+		virtual unsigned faultTableFrameBytes() { return 4096; }
+		virtual PTWResult faultProbe(IntPtr address) { throw std::runtime_error("revimap_detailed: missing side-effect-free walk"); }
+		virtual bool resident(IntPtr address) { throw std::runtime_error("revimap_detailed: page table lacks residency probe"); }
 		virtual PTWResult initializeWalk(IntPtr address, bool count, bool is_prefetch = false, bool restart_walk = false) = 0;
+		// Protect functional OS state only. Never hold this across modeled memory
+		// requests, which may wait for another simulator core at a time barrier.
+		static std::recursive_mutex &modelLock() { static std::recursive_mutex mutex; return mutex; }
+		PTWResult initializeWalkForCore(int requester, IntPtr address, bool count, bool is_prefetch = false, bool restart_walk = false)
+		{
+			std::lock_guard<std::recursive_mutex> guard(modelLock());
+			const int saved = walk_core_id;
+			walk_core_id = requester;
+			try {
+				auto result = initializeWalk(address, count, is_prefetch, restart_walk);
+				walk_core_id = saved;
+				return result;
+			} catch (...) { walk_core_id = saved; throw; }
+		}
 		// virtual AllocatedPage handlePageFault(IntPtr address, bool count, IntPtr ppn = -1, int page_size = 12) = 0;
 		int *getPageSizes() { return m_page_size_list; };
 		int getPageSizesCount() { return m_page_sizes; };

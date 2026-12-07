@@ -29,6 +29,8 @@ namespace ParametricDramDirectoryMSI
         bool m_pwc_enabled;
         PWC* pwc;
 
+		std::string page_table_type;
+
 		// Utopia-specific
 		UtopiaCache *sf_cache;
 		UtopiaCache *tar_cache;

@@ -3,6 +3,7 @@
 #include "simulator.h"
 #include "physical_memory_allocator.h"
 #include "mimicos.h"
+#include <stdexcept>
 
 //#define DEBUG
 
@@ -27,6 +28,10 @@ namespace ParametricDramDirectoryMSI
 		  m_frame_size(frame_size),
 		  levels(levels)
 	{
+        if(levels != 4 || frame_size != 512 || page_sizes < 1 || page_size_list[0] != 12 ||
+           (page_sizes > 1 && page_size_list[1] != 21))
+            throw std::runtime_error("Fixed radix requires 4 levels, 512 entries and 4 KiB/2 MiB leaves; use radix_parametric for other geometry");
+
 
 		log_file = std::ofstream();
 		log_file_name = std::string(name.c_str()) + ".pagetable.log." + std::to_string(core_id);
@@ -120,8 +125,8 @@ namespace ParametricDramDirectoryMSI
 		log_file << "[RADIX] Accessing PT address: " << address << " at level: " << levels << " with offset: " << offset << std::endl;
 #endif
 
-		IntPtr ppn_result;
-		IntPtr page_size_result;
+		IntPtr ppn_result = -1;
+		IntPtr page_size_result = -1;
 
 		int counter = 0; // Stores the depth of the pointer-chasing
 		int i = 0;		 // Stores the page table id
@@ -148,7 +153,7 @@ namespace ParametricDramDirectoryMSI
 				if (current_frame->entries[offset].data.translation.valid == false)
 				{
 					if (restart_walk_after_fault)
-						os->handle_page_fault(address, core_id, getMaxLevel());
+						os->handle_page_fault(address, walk_core_id, getMaxLevel());
 
 					is_pagefault = true;
 
@@ -159,8 +164,10 @@ namespace ParametricDramDirectoryMSI
 #endif
 					if (restart_walk_after_fault)
 						goto restart_walk;
-					else
+					else {
+						assert (is_pagefault || (ppn_result != -1UL));
 						return PTWResult(page_size_result, visited_pts, ppn_result, pwc_latency, is_pagefault);
+					}
 				}
 				// We found the entry, we can return the result
 
@@ -187,7 +194,7 @@ namespace ParametricDramDirectoryMSI
 					log_file << "[RADIX] Next level is NULL, we need to allocate a new frame" << std::endl;
 #endif
 					if (restart_walk_after_fault)
-						os->handle_page_fault(address, core_id, getMaxLevel());
+						os->handle_page_fault(address, walk_core_id, getMaxLevel());
 
 					stats.page_faults++;
 					is_pagefault = true;
@@ -198,8 +205,10 @@ namespace ParametricDramDirectoryMSI
 #endif
 					if (restart_walk_after_fault)
 						goto restart_walk;
-					else
+					else {
+						assert (is_pagefault || (ppn_result != -1UL));
 						return PTWResult(page_size_result, visited_pts, ppn_result, pwc_latency, is_pagefault);
+					}
 				}
 				else
 				{
@@ -381,4 +390,20 @@ namespace ParametricDramDirectoryMSI
 		return os->getMemoryAllocator()->handle_page_table_allocations(size);
 	}
 
+}
+
+namespace ParametricDramDirectoryMSI {
+PTWResult PageTableRadix::faultProbe(IntPtr address) {
+    std::lock_guard<std::recursive_mutex> guard(modelLock());
+    accessedAddresses reads; auto *frame=root;
+    for(int level=levels;level>0 && frame;--level) {
+        unsigned bits=12+9*(level-1);
+        auto offset=(address>>bits)&511; auto &e=frame->entries[offset];
+        bool valid=e.is_pte && e.data.translation.valid;
+        reads.emplace_back(0,levels-level,frame->emulated_ppn*4096+offset*8,valid);
+        if(e.is_pte)return PTWResult(valid?bits:0,reads,valid?e.data.translation.ppn:0,SubsecondTime::Zero(),!valid);
+        frame=e.data.next_level;
+    }
+    return PTWResult(0,reads,0,SubsecondTime::Zero(),true);
+}
 }

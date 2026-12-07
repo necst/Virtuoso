@@ -1,5 +1,6 @@
 #include "sift_format.h"
 
+#include <cstdlib>
 #include <sys/file.h>
 #include <sys/stat.h>
 
@@ -58,26 +59,20 @@ void FrontendControl <T>::openFile(threadid_t threadid)
 
   char filename[1024] = {0};
   char response_filename[1024] = {0};
-  char remote_filename[1024] = {0};
-  char remote_response_filename[1024] = {0};
   if (m_options->get_response_files() == false)
   {
     if (m_options->get_blocksize()) {
       sprintf(filename, "%s.%" PRIu64 ".sift", m_options->get_output_file().c_str(), m_thread_data[threadid].blocknum);
-      sprintf(remote_filename, "/home/cecilia/work/sniper/internal_mod/sniper/ssh_dir/run_benchmarks.%" PRIu64 ".sift", m_thread_data[threadid].blocknum);
     } else {
       sprintf(filename, "%s.sift", m_options->get_output_file().c_str());
-      sprintf(remote_filename, "/home/cecilia/work/sniper/internal_mod/sniper/ssh_dir/run_benchmarks.sift");
     }
   }
   else
   {
     if (m_options->get_blocksize()) {
       sprintf(filename, "%s.%" PRIu64 ".app%" PRId32 ".th%" PRIu64 ".sift", m_options->get_output_file().c_str(), m_thread_data[threadid].blocknum, m_options->get_app_id(), m_thread_data[threadid].thread_num);
-      sprintf(remote_filename, "/home/cecilia/work/sniper/internal_mod/sniper/ssh_dir/run_benchmarks.%" PRIu64 ".app%" PRId32 ".th%" PRIu64 ".sift", m_thread_data[threadid].blocknum, m_options->get_app_id(), m_thread_data[threadid].thread_num);
     } else {
       sprintf(filename, "%s.app%" PRId32 ".th%" PRIu64 ".sift", m_options->get_output_file().c_str(), m_options->get_app_id(), m_thread_data[threadid].thread_num);
-      sprintf(remote_filename, "/home/cecilia/work/sniper/internal_mod/sniper/ssh_dir/run_benchmarks.app%" PRId32 ".th%" PRIu64 ".sift", m_options->get_app_id(), m_thread_data[threadid].thread_num);
     }
   }
 
@@ -87,7 +82,6 @@ void FrontendControl <T>::openFile(threadid_t threadid)
   if (m_options->get_response_files())
   {
     sprintf(response_filename, "%s_response.app%" PRId32 ".th%" PRIu64 ".sift", m_options->get_output_file().c_str(), m_options->get_app_id(), m_thread_data[threadid].thread_num);
-    sprintf(remote_response_filename, "/home/cecilia/work/sniper/internal_mod/sniper/ssh_dir/run_benchmarks_response.app%" PRId32 ".th%" PRIu64 ".sift", m_options->get_app_id(), m_thread_data[threadid].thread_num);
     if (m_options->get_verbose())
       std::cerr << "[SNIPER_FRONTEND:" << m_options->get_app_id() << ":" << m_thread_data[threadid].thread_num << "] Response = [" << response_filename << "]" << std::endl;
   }
@@ -107,21 +101,38 @@ void FrontendControl <T>::openFile(threadid_t threadid)
     // Frontend and backend communicate over network: open socat pipes
     if (m_options->get_ssh())
     {
-      std::cerr << "SOCAT at work" << std::endl;
-      // Send trace, invoking socat at frontend machine (as server)
-      // Receive trace, invoking socat at backend machine over ssh (as client)
-      std::string command = "ssh cecilia@172.18.20.127 socat -u TCP-LISTEN:8888,reuseaddr OPEN:";
-      command += (const char*)remote_filename;
-      command += ",creat";
+      const char *target_env = std::getenv("SNIPER_SSH_TARGET");
+      const char *prefix_env = std::getenv("SNIPER_SSH_OUTPUT_PREFIX");
+      const std::string target = target_env ? target_env : "";
+      const std::string prefix = prefix_env ? prefix_env : "";
+      const std::string name_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+      const size_t at = target.find('@');
+      const std::string host = at == std::string::npos ? target : target.substr(at + 1);
+      const std::string local_prefix = m_options->get_output_file();
+      if (target.empty() || target[0] == '-' || at == 0 || target.find('@') != target.rfind('@') ||
+          target.find_first_not_of(name_chars + "@") != std::string::npos ||
+          host.empty() || host[0] == '-' || prefix.empty() || prefix[0] != '/' ||
+          prefix[prefix.size() - 1] == '/' || prefix.find_first_not_of(name_chars + "/") != std::string::npos)
+      {
+        std::cerr << "SSH tracing requires SNIPER_SSH_TARGET=[user@]host and "
+                     "SNIPER_SSH_OUTPUT_PREFIX=/absolute/path/prefix" << std::endl;
+        exit(1);
+      }
+      if (local_prefix.find_first_not_of(name_chars + "/ ") != std::string::npos)
+      {
+        std::cerr << "Unsupported character in local SSH trace output path" << std::endl;
+        exit(1);
+      }
+      const std::string remote_filename = prefix + std::string(filename).substr(local_prefix.size());
+      const std::string ssh = "ssh -- " + target + " socat -u ";
+      std::string command = ssh + "TCP-LISTEN:8888,reuseaddr OPEN:" + remote_filename + ",creat";
       FILE *in1, *in2, *in3, *in4;
       if(!(in1 = popen(command.c_str(), "r"))){
         std::cerr << "Error executing command: " << command << std::endl;
       } else {
         std::cerr << "Command: " << command << std::endl;
       }
-      command = "socat -u FILE:";
-      command += (const char*)filename;
-      command += ",ignoreeof TCP:172.18.20.127:8888,retry";
+      command = "socat -u 'FILE:" + std::string(filename) + ",ignoreeof' TCP:" + host + ":8888,retry";
       if(!(in2 = popen(command.c_str(), "r"))){
         std::cerr << "Error executing command: " << command << std::endl;
       } else {
@@ -133,18 +144,15 @@ void FrontendControl <T>::openFile(threadid_t threadid)
       if (m_options->get_response_files())
       {
         // Send response, invoking socat at backend machine over ssh (as server)
-        command = "ssh cecilia@172.18.20.127 socat -u FILE:";
-        command += (const char*)remote_response_filename;
-        command += ",ignoreeof TCP-LISTEN:9999,reuseaddr";
+        const std::string remote_response = prefix + std::string(response_filename).substr(local_prefix.size());
+        command = ssh + "FILE:" + remote_response + ",ignoreeof TCP-LISTEN:9999,reuseaddr";
         if(!(in3 = popen(command.c_str(), "r"))){
           std::cerr << "Error executing command: " << command << std::endl;
       } else {
         std::cerr << "Command: " << command << std::endl;
       }
         // Receive response, invoking socat at frontend machine (as client)
-        command = "socat -u TCP:172.18.20.127:9999,retry OPEN:";
-        command += (const char*)response_filename;
-        command += ",append";
+        command = "socat -u TCP:" + host + ":9999,retry 'OPEN:" + std::string(response_filename) + ",append'";
         if(!(in4 = popen(command.c_str(), "r"))){
           std::cerr << "Error executing command: " << command << std::endl;
       } else {

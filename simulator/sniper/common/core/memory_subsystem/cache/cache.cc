@@ -151,19 +151,19 @@ Cache::Cache(
 		registerStatsMetric(name, core_id, String("tlb-reuse-") + std::to_string(i).c_str(), &tlb_reuse[i]);
 	}
 
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 9; i++)
 	{
 
 		registerStatsMetric(name, core_id, String("data-util-") + std::to_string(i).c_str(), &data_util[i]);
 	}
 
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 9; i++)
 	{
 
 		registerStatsMetric(name, core_id, String("metadata-util-") + std::to_string(i).c_str(), &metadata_util[i]);
 	}
 
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < 9; i++)
 	{
 
 		registerStatsMetric(name, core_id, String("tlb-util-") + std::to_string(i).c_str(), &tlb_util[i]);

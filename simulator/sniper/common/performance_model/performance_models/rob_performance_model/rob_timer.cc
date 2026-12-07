@@ -1,3 +1,4 @@
+#include "revimap_phase_accounting.h"
 /*
  * This file is covered under the Interval Academic License, see LICENCE.interval
  */
@@ -389,6 +390,7 @@ boost::tuple<uint64_t,SubsecondTime> RobTimer::simulate(const std::vector<Dynami
          LOG_PRINT_WARNING_ONCE("Significant fraction of x87 instructions encountered, accuracy will be low. Compile without -mno-sse2 -mno-sse3 to avoid.");
    }
 
+   uint64_t rob_loop_iters = 0;
    while (true)
    {
       uint64_t instructionsExecuted;
@@ -398,9 +400,48 @@ boost::tuple<uint64_t,SubsecondTime> RobTimer::simulate(const std::vector<Dynami
       totalLat += latency;
       if (latency == SubsecondTime::Zero())
          break;
+      if (++rob_loop_iters == 10000000)
+      {
+         std::cerr << "[ROB LIVELOCK] 10M iters. now=" << now
+                   << " num_in_rob=" << m_num_in_rob << " rob.size()=" << rob.size()
+                   << " front.done=" << (rob.size() ? rob.front().done : SubsecondTime::Zero())
+                   << " totalLat=" << totalLat << " totalInsnExec=" << totalInsnExec << std::endl;
+         if (rob.size()) {
+            RobEntry *fe = &rob.front();
+            std::cerr << "[ROB FRONT] ready=" << fe->ready << " dispatched=" << fe->dispatched
+                      << " issued=" << fe->issued << " addressReady=" << fe->addressReady
+                      << " deps=" << fe->uop->getDependenciesLength()
+                      << " isLoad=" << fe->uop->getMicroOp()->isLoad()
+                      << " isStore=" << fe->uop->getMicroOp()->isStore()
+                      << " isBranch=" << fe->uop->getMicroOp()->isBranch()
+                      << " isSerializing=" << fe->uop->getMicroOp()->isSerializing()
+                      << " isMemBarrier=" << fe->uop->getMicroOp()->isMemBarrier()
+                      << " last_store_done=" << last_store_done
+                      << " gap=" << (last_store_done > now ? (last_store_done - now).getNS() : 0) << "ns"
+                      << std::endl;
+         }
+         rob_loop_iters = 0;
+      }
    }
 
    return boost::tuple<uint64_t,SubsecondTime>(totalInsnExec, totalLat);
+}
+
+// Only the optional radix frontend calls this at mapping lifecycle boundaries.
+// Retire real buffered uops without inserting dummy instructions or changing
+// normal dispatch/issue widths. In particular, old loads must translate before
+// the VMA they refer to is removed or replaced.
+boost::tuple<uint64_t,SubsecondTime> RobTimer::drainForMappingChange()
+{
+   uint64_t total = 0;
+   SubsecondTime elapsed = SubsecondTime::Zero();
+   while (rob.size()) {
+      uint64_t retired; SubsecondTime latency;
+      execute(retired, latency, true);
+      LOG_ASSERT_ERROR(latency != SubsecondTime::Zero(), "ROB mapping drain made no progress");
+      total += retired; elapsed += latency;
+   }
+   return boost::tuple<uint64_t,SubsecondTime>(total, elapsed);
 }
 
 void RobTimer::synchronize(SubsecondTime time)
@@ -435,7 +476,7 @@ SubsecondTime* RobTimer::findCpiComponent()
    return NULL;
 }
 
-SubsecondTime RobTimer::doDispatch(SubsecondTime **cpiComponent)
+SubsecondTime RobTimer::doDispatch(SubsecondTime **cpiComponent, bool draining)
 {
    SubsecondTime next_event = SubsecondTime::MaxTime();
    SubsecondTime *cpiFrontEnd = NULL;
@@ -446,6 +487,7 @@ SubsecondTime RobTimer::doDispatch(SubsecondTime **cpiComponent)
 
       while(m_num_in_rob < windowSize)
       {
+         if (draining && m_num_in_rob == rob.size()) break;
          LOG_ASSERT_ERROR(m_num_in_rob < rob.size(), "Expected sufficient uops for dispatching in pre-ROB buffer, but didn't find them");
          RobEntry *entry = &rob.at(m_num_in_rob);
          DynamicMicroOp &uop = *entry->uop;
@@ -580,7 +622,7 @@ void RobTimer::issueInstruction(uint64_t idx, SubsecondTime &next_event)
          uop.getMicroOp()->getMemoryAccessSize(),
          Core::MEM_MODELED_RETURN,
          uop.getMicroOp()->getInstruction() ? uop.getMicroOp()->getInstruction()->getAddress() : static_cast<uint64_t>(NULL),
-         now.getElapsedTime()
+         now.getElapsedTime(), false, uop.memory_context
       );
       uint64_t latency = SubsecondTime::divideRounded(res.latency, now.getPeriod());
 
@@ -762,6 +804,12 @@ SubsecondTime RobTimer::doIssue()
          canIssue = true;           // issue!
 
 
+      if(canIssue && uop->memory_context.rep_transfer) {
+         auto ready=std::max(entry->ready,m_rep_next_issue);
+         if(uop->memory_context.rep_first)
+            ready+=uop->memory_context.rep_startup_cycles*now.getPeriod();
+         if(ready>now) {canIssue=false;next_event=std::min(next_event,ready);}
+      }
       // canIssue already marks issue ports as in use, so do this one last
       if (canIssue && m_rob_contention && ! m_rob_contention->tryIssue(*uop))
          canIssue = false;          // blocked by structural hazard
@@ -771,6 +819,8 @@ SubsecondTime RobTimer::doIssue()
       {
          num_issued++;
          issueInstruction(i, next_event);
+         if(uop->memory_context.rep_transfer)
+            m_rep_next_issue=now+static_cast<uint64_t>(uop->memory_context.rep_cycles_per_chunk);
 
          // Calculate memory-level parallelism (MLP) for long-latency loads (but ignore overlapped misses)
          if (uop->getMicroOp()->isLoad() && uop->isLongLatencyLoad() && uop->getDCacheHitWhere() != HitWhere::L1_OWN)
@@ -852,6 +902,10 @@ SubsecondTime RobTimer::doCommit(uint64_t& instructionsExecuted)
       if (entry->uop->isLast())
          instructionsExecuted++;
 
+      const auto &context=entry->uop->memory_context;
+      if(context.service_request)
+         RevimapFault::PhaseAccounting::instance().retire(context.service_request,context.service_phase,
+            entry->dispatched.getFS(),now.getElapsedTime().getFS(),entry->uop->isLast());
       entry->free();
       rob.pop();
       m_num_in_rob--;
@@ -871,7 +925,7 @@ SubsecondTime RobTimer::doCommit(uint64_t& instructionsExecuted)
       return SubsecondTime::MaxTime();
 }
 
-void RobTimer::execute(uint64_t& instructionsExecuted, SubsecondTime& latency)
+void RobTimer::execute(uint64_t& instructionsExecuted, SubsecondTime& latency, bool draining)
 {
    latency = SubsecondTime::Zero();
    instructionsExecuted = 0;
@@ -886,7 +940,7 @@ void RobTimer::execute(uint64_t& instructionsExecuted, SubsecondTime& latency)
    // If frontend not stalled
    if (frontend_stalled_until <= now)
    {
-      if (rob.size() < m_num_in_rob + 2*dispatchWidth)
+      if (!draining && rob.size() < m_num_in_rob + 2*dispatchWidth)
       {
          // We don't have enough instructions to dispatch <dispatchWidth> new ones. Ask for more before doing anything this cycle.
          return;
@@ -897,7 +951,7 @@ void RobTimer::execute(uint64_t& instructionsExecuted, SubsecondTime& latency)
    // Model dispatch, issue and commit stages
    // Decode stage is not modeled, assumes the decoders can keep up with (up to) dispatchWidth uops per cycle
 
-   SubsecondTime next_dispatch = doDispatch(&cpiComponent);
+   SubsecondTime next_dispatch = doDispatch(&cpiComponent, draining);
    SubsecondTime next_issue    = doIssue();
    SubsecondTime next_commit   = doCommit(instructionsExecuted);
 

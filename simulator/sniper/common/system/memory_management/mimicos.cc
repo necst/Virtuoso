@@ -12,7 +12,6 @@ using namespace std;
 
 MimicOS::MimicOS(bool _is_guest) : m_page_fault_latency(NULL, 0)
 {
-
     is_guest = _is_guest;
     if (is_guest)
     {
@@ -31,7 +30,7 @@ MimicOS::MimicOS(bool _is_guest) : m_page_fault_latency(NULL, 0)
     range_table_type = Sim()->getCfg()->getString("perf_model/" + mimicos_name + "/range_table_type");
     range_table_name = Sim()->getCfg()->getString("perf_model/" + mimicos_name + "/range_table_name");
 
-    m_memory_allocator = AllocatorFactory::createAllocator(mimicos_name);
+    m_memory_allocator = AllocatorFactory::createAllocator(mimicos_name, is_guest);
     m_memory_allocator->fragment_memory();
 
     page_fault_handler = HandlerFactory::createHandler(Sim()->getCfg()->getString("perf_model/"+mimicos_name+"/page_fault_handler"), m_memory_allocator, mimicos_name, is_guest);
@@ -46,6 +45,17 @@ MimicOS::MimicOS(bool _is_guest) : m_page_fault_latency(NULL, 0)
     }
 
     std::cout << "[MimicOS] Page fault latency is " << m_page_fault_latency.getLatency().getNS() << " ns" << std::endl;
+
+    String mmap_tracking_file_name = Sim()->getCfg()->getString("traceinput/thread_0");
+    // remove the .sift suffix
+    size_t pos = mmap_tracking_file_name.find(".sift");
+    if (pos != std::string::npos)
+    {
+        mmap_tracking_file_name = mmap_tracking_file_name.substr(0, pos);
+    }
+    // add the .mmap suffix
+    mmap_tracking_file_name += ".mmap";
+    std::string mmap_tracking_file_name_std = std::string(mmap_tracking_file_name.c_str());
 }
 
 MimicOS::~MimicOS()

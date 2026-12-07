@@ -65,6 +65,15 @@ int main(int argc, char* argv[])
          eip_last = it->first + it->second->size;
       }
    }
+   else if (argc > 1 && strcmp(argv[1], "-s") == 0)
+   {
+      Sift::Reader reader(argv[2]);
+      Sift::Instruction inst;
+
+      reader.Read(inst);
+
+      printf("Instruction count: %lu\n", reader.getLength());
+   }
    else if (argc > 1)
    {
       Sift::Reader reader(argv[1]);

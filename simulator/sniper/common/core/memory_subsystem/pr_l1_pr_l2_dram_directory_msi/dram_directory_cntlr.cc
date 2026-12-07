@@ -6,6 +6,7 @@
 #include "shmem_perf.h"
 #include "coherency_protocol.h"
 #include "config.hpp"
+#include <cstdio>
 
 #if 0
    extern Lock iolock;
@@ -42,7 +43,8 @@ DramDirectoryCntlr::DramDirectoryCntlr(core_id_t core_id,
       UInt32 dram_directory_max_hw_sharers,
       String dram_directory_type_str,
       ComponentLatency dram_directory_cache_access_time,
-      ShmemPerfModel* shmem_perf_model):
+      ShmemPerfModel* shmem_perf_model,
+      const AddressHomeLookup* index_home):
    m_memory_manager(memory_manager),
    m_dram_controller_home_lookup(dram_controller_home_lookup),
    m_nuca_cache(nuca_cache),
@@ -61,7 +63,7 @@ DramDirectoryCntlr::DramDirectoryCntlr(core_id_t core_id,
          dram_directory_max_hw_sharers,
          dram_directory_max_num_sharers,
          dram_directory_cache_access_time,
-         m_shmem_perf_model);
+         m_shmem_perf_model, index_home);
    m_dram_directory_req_queue_list = new ReqQueueList();
    for(DirectoryState::dstate_t state = DirectoryState::dstate_t(0); state < DirectoryState::NUM_DIRECTORY_STATES; state = DirectoryState::dstate_t(int(state)+1))
    {
@@ -288,6 +290,28 @@ DramDirectoryCntlr::processDirectoryEntryAllocationReq(ShmemReq* shmem_req)
       }
    }
 
+   if (replacement_candidate == replacement_candidate_list.end())
+   {
+      // Failure-only diagnostics: retain the assertion and the modeled behavior.
+      // Addresses and queued requests distinguish set conflicts from capacity
+      // exhaustion, and make many-core directory failures reproducible.
+      fprintf(stderr, "[DIRECTORY_BUSY] home=%d address=0x%llx requester=%d type=%d time_fs=%llu candidates=%zu\n",
+            m_core_id, (unsigned long long)address, requester,
+            (int)shmem_req->getShmemMsg()->getMsgType(),
+            (unsigned long long)msg_time.getFS(), replacement_candidate_list.size());
+      for (DirectoryEntry* entry : replacement_candidate_list)
+      {
+         const auto queued = m_dram_directory_req_queue_list->size(entry->getAddress());
+         ShmemReq* pending = queued ? m_dram_directory_req_queue_list->front(entry->getAddress()) : NULL;
+         fprintf(stderr, "[DIRECTORY_BUSY_ENTRY] address=0x%llx state=%c sharers=%u queued=%u head_requester=%d head_type=%d head_time_fs=%llu\n",
+               (unsigned long long)entry->getAddress(), DStateString(entry->getDirectoryBlockInfo()->getDState()),
+               (unsigned)entry->getNumSharers(), (unsigned)queued,
+               pending ? pending->getShmemMsg()->getRequester() : -1,
+               pending ? (int)pending->getShmemMsg()->getMsgType() : -1,
+               pending ? (unsigned long long)pending->getTime().getFS() : 0ULL);
+      }
+      fflush(stderr);
+   }
    LOG_ASSERT_ERROR(replacement_candidate != replacement_candidate_list.end(),
          "Cannot find a directory entry to be replaced with a non-zero request list (see Redmine #175)");
 

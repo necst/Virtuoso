@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <sqlite3.h>
+#include <map>
 
 class StatsMetricBase
 {
@@ -72,6 +73,7 @@ class StatsManager
       ~StatsManager();
       void init();
       void recordStats(String prefix);
+      std::map<std::string, UInt64> sampleCorePhaseStats(core_id_t core);
       void registerMetric(StatsMetricBase *metric);
       StatsMetricBase *getMetricObject(String objectName, UInt32 index, String metricName);
       void logTopology(String component, core_id_t core_id, core_id_t master_id);

@@ -1,4 +1,7 @@
+#include "offline_translation_audit.h"
 #include "trace_manager.h"
+#include "rob_performance_model.h"
+#include <sstream>
 #include "trace_thread.h"
 #include "simulator.h"
 #include "thread_manager.h"
@@ -7,10 +10,15 @@
 #include "sim_api.h"
 #include "stats.h"
 #include "mimicos.h"
+#include "revimapos.h"
 
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <fstream>
+#include <algorithm>
+#include "performance_model.h"
+#include "instruction.h"
 
 #define DEBUG
 
@@ -65,6 +73,87 @@ void TraceManager::setupTraceFiles(int index)
 
 void TraceManager::init()
 {
+   m_offline = Sim()->getCfg()->hasKey("traceinput/offline_threads");
+   if (m_offline)
+   {
+      LOG_ASSERT_ERROR(Sim()->getCfg()->hasKey("traceinput/offline_format") && Sim()->getCfg()->getInt("traceinput/offline_format")==5,
+                       "Re-record threaded traces using version 5");
+      const unsigned n = Sim()->getCfg()->getInt("traceinput/offline_threads");
+      LOG_ASSERT_ERROR(n > 0 && m_num_apps == 1 && !m_emulate_syscalls && !m_app_restart,
+                       "Offline threads require one application without syscall emulation or restart");
+      m_dependencies.resize(n); m_dependency_index.resize(n, 0);
+      m_milestones.resize(n); m_progress.resize(n, 0); m_waiting.resize(n, false);
+      m_thread_maps.resize(n); m_thread_map_index.resize(n, 0); m_waiting_map.resize(n, false);
+      m_checkpoints.resize(n); m_checkpoint_index.resize(n, 0);
+      String path = Sim()->getCfg()->getString("traceinput/offline_dependencies");
+      std::ifstream input(path.c_str());
+      LOG_ASSERT_ERROR(input.good(), "Cannot open offline dependencies: %s", path.c_str());
+      unsigned tid, remote; UInt64 at, count;
+      while (input >> tid >> at >> remote >> count)
+      {
+         LOG_ASSERT_ERROR(tid < n && remote < n && tid != remote, "Invalid offline dependency");
+         m_dependencies[tid].push_back({at, (thread_id_t)remote, count});
+         m_milestones[remote][count] = SubsecondTime::Zero();
+         m_checkpoints[tid].push_back(at);
+         m_checkpoints[remote].push_back(count);
+      }
+      LOG_ASSERT_ERROR(input.eof(), "Malformed offline dependencies");
+      if (Sim()->getCfg()->hasKey("traceinput/offline_mappings"))
+      {
+         std::ifstream mappings(Sim()->getCfg()->getString("traceinput/offline_mappings").c_str());
+         LOG_ASSERT_ERROR(mappings.good(), "Cannot open offline mapping events");
+         std::string line;
+         while(std::getline(mappings,line)) {
+            OfflineMap event;unsigned participants;std::istringstream row(line);
+            row>>event.tid>>event.at>>event.syscall;
+            for(auto &arg:event.args) row>>arg;
+            row>>event.result>>participants;
+            LOG_ASSERT_ERROR(row && event.tid>=0 && unsigned(event.tid)<n && participants>0 && participants<=n,"Invalid mapping event");
+            for(unsigned i=0;i<participants;++i) {
+               unsigned remote;UInt64 begin,cut;row>>remote>>begin>>cut;
+               LOG_ASSERT_ERROR(row && remote<n && begin<=cut && !event.cuts.count(remote),"Invalid mapping cut");
+               event.cuts[remote]=cut;
+               m_thread_maps[remote].push_back(m_mapping_events.size());
+               m_checkpoints[remote].push_back(cut);
+            }
+            std::string extra;LOG_ASSERT_ERROR(!(row>>extra),"Trailing mapping event fields");
+            LOG_ASSERT_ERROR(event.cuts.count(event.tid) && event.cuts.at(event.tid)==event.at,"Missing mapping owner cut");
+            m_mapping_events.push_back(event);
+         }
+         LOG_ASSERT_ERROR(mappings.eof(), "Malformed mapping events");
+      }
+      m_phase_points.resize(n); m_phase_index.resize(n, 0);
+      if (Sim()->getCfg()->hasKey("traceinput/offline_phases")) {
+         LOG_ASSERT_ERROR(n <= Sim()->getConfig()->getApplicationCores(),
+                          "Phase attribution requires a dedicated pinned core per thread");
+         std::ifstream phases(Sim()->getCfg()->getString("traceinput/offline_phases").c_str());
+         LOG_ASSERT_ERROR(phases.good(), "Cannot open offline phases");
+         std::string phase; unsigned id; UInt64 cut;
+         while (phases >> id >> phase >> cut) {
+            LOG_ASSERT_ERROR(id < n, "Invalid phase thread");
+            auto &points = m_phase_points[id];
+            const char *expected[] = {"begin", "end", "terminal"};
+            LOG_ASSERT_ERROR(points.size() < 3 && phase == expected[points.size()] &&
+                             (points.empty() || cut >= points.back().count), "Invalid phase cut order");
+            OfflinePhasePoint point; point.phase=phase; point.count=cut;
+            points.push_back(point);
+         }
+         LOG_ASSERT_ERROR(phases.eof(), "Malformed offline phases");
+         for (const auto &points : m_phase_points)
+            LOG_ASSERT_ERROR(points.size() == 3, "Missing thread phase cuts");
+      }
+      for (auto &deps : m_dependencies)
+         std::stable_sort(deps.begin(), deps.end(), [](const OfflineDependency &a, const OfflineDependency &b) { return a.at < b.at; });
+      for (auto &points : m_checkpoints)
+      {
+         points.push_back(0);
+         std::sort(points.begin(), points.end());
+         points.erase(std::unique(points.begin(), points.end()), points.end());
+      }
+      for (unsigned i = 0; i < n; ++i)
+         newThread(0, i == 0, false, false, SubsecondTime::Zero(), INVALID_THREAD_ID);
+      return;
+   }
 #ifdef DEBUG
    std::cout << "TraceManager::init Function" << std::endl;
 #endif
@@ -84,6 +173,135 @@ String TraceManager::getFifoName(app_id_t app_id, UInt64 thread_num, bool respon
    if (create)
      mkfifo(filename.c_str(), 0600);
    return filename;
+}
+
+bool TraceManager::offlinePhaseDue(thread_id_t tid, UInt64 count) const
+{
+   const auto &points = m_phase_points.at(tid);
+   return m_phase_index[tid] < points.size() && count >= points[m_phase_index[tid]].count;
+}
+
+void TraceManager::offlinePhaseCheckpoint(Thread *thread, UInt64 count)
+{
+   const auto tid = thread->getId();
+   if (!offlinePhaseDue(tid, count)) return;
+   auto *rob = dynamic_cast<RobPerformanceModel*>(thread->getCore()->getPerformanceModel());
+   LOG_ASSERT_ERROR(rob && Sim()->getInstrumentationMode() == InstMode::DETAILED,
+                    "Phase snapshots require detailed ROB replay");
+   rob->drainForMappingChange();
+   // Capture the completed local prefix BEFORE its mapping/dependency wait.
+   // No new cross-thread barrier and no cache/TLB flush are introduced.
+   ScopedLock lock(Sim()->getThreadManager()->getLock());
+   auto &points = m_phase_points[tid];
+   auto &index = m_phase_index[tid];
+   while (index < points.size() && points[index].count <= count) {
+      auto &point = points[index++];
+      LOG_ASSERT_ERROR(point.count == count, "Skipped computation phase cut");
+      point.core = thread->getCore()->getId();
+      point.metrics = Sim()->getStatsManager()->sampleCorePhaseStats(point.core);
+   }
+}
+
+void TraceManager::writeOfflinePhases()
+{
+   if (!Sim()->getCfg()->hasKey("traceinput/offline_phases")) return;
+   std::ofstream out(Sim()->getCfg()->getString("traceinput/offline_phases_output").c_str());
+   LOG_ASSERT_ERROR(out.good(), "Cannot write phase statistics");
+   out << "thread\tphase\tcount\tcore\tmetric\tvalue\n";
+   std::set<core_id_t> cores;
+   for (unsigned tid=0; tid<m_phase_points.size(); ++tid) {
+      const auto &points=m_phase_points[tid];
+      LOG_ASSERT_ERROR(m_phase_index[tid] == points.size(), "Incomplete phase snapshots");
+      LOG_ASSERT_ERROR(cores.insert(points.front().core).second, "Phase attribution requires unique cores");
+      for (const auto &point : points) {
+         LOG_ASSERT_ERROR(point.core == points.front().core, "Phase thread migrated cores");
+         for (const auto &metric : point.metrics)
+            out << tid << '\t' << point.phase << '\t' << point.count << '\t' << point.core
+                << '\t' << metric.first << '\t' << metric.second << '\n';
+      }
+   }
+   out.close();
+   LOG_ASSERT_ERROR(out.good(), "Failed to write phase statistics");
+}
+
+void TraceManager::offlineCheckpoint(Thread *thread, UInt64 count)
+{
+   const thread_id_t tid = thread->getId();
+   // Only this trace reader accesses its cursor. Synchronize at every required
+   // arrival, wait, and mapping event, rather than locking per instruction.
+   auto &checkpoint = m_checkpoint_index[tid];
+   if (checkpoint == m_checkpoints[tid].size() || count < m_checkpoints[tid][checkpoint]) return;
+   LOG_ASSERT_ERROR(count == m_checkpoints[tid][checkpoint], "Skipped offline checkpoint");
+   ++checkpoint;
+   // Complete the recorded prefix before advertising it. No scheduler/model
+   // lock is held while the ROB issues cache requests or waits at time barriers.
+   if(Sim()->getInstrumentationMode()==InstMode::DETAILED) {
+      auto *rob=dynamic_cast<RobPerformanceModel*>(thread->getCore()->getPerformanceModel());
+      if(!rob) throw std::runtime_error("Offline checkpoints require ROB performance model");
+      rob->drainForMappingChange();
+   }
+   auto *tm = Sim()->getThreadManager();
+   SubsecondTime time = thread->getCore()->getPerformanceModel()->getElapsedTime();
+   {
+      ScopedLock lock(tm->getLock());
+      m_progress[tid] = count;
+      auto milestone = m_milestones[tid].find(count);
+      if (milestone != m_milestones[tid].end()) milestone->second = time;
+      for (size_t other = 0; other < m_waiting.size(); ++other)
+      {
+         if (!m_waiting[other]) continue;
+         const auto &dep = m_dependencies[other][m_dependency_index[other]];
+         if (dep.remote == tid && dep.count <= count)
+         {
+            m_waiting[other] = false;
+            tm->resumeThread(other, tid, time);
+         }
+      }
+      auto &map_index = m_thread_map_index[tid];
+      while(map_index<m_thread_maps[tid].size() && m_mapping_events[m_thread_maps[tid][map_index]].cuts.at(tid)<=count) {
+         size_t expected=m_thread_maps[tid][map_index];
+         while(m_mapping_index<expected) {
+            m_waiting_map[tid]=true;
+            time=std::max(time,tm->stallThread(tid,ThreadManager::STALL_SYSCALL,time));
+         }
+         auto &event=m_mapping_events[expected];
+         if(m_mapping_index==expected) {
+            event.arrived.insert(tid);event.time=std::max(event.time,time);
+            if(event.arrived.size()==event.cuts.size()) {
+               if(Sim()->isRevimapRunning()) {
+                  event.time=Sim()->getRevimapOS()->waitForFaultsAtMapping(thread,event.time);
+                  Sim()->getRevimapOS()->getVirtualMemoryRemapper().applyOfflineMapping(event.syscall,event.args,event.result);
+               }
+               ++m_mapping_index;
+               for(unsigned other=0;other<m_waiting_map.size();++other) if(m_waiting_map[other]) {
+                  m_waiting_map[other]=false;tm->resumeThread(other,tid,event.time);
+               }
+            }
+         }
+         while(m_mapping_index==expected) {
+            m_waiting_map[tid]=true;
+            time=std::max(time,tm->stallThread(tid,ThreadManager::STALL_SYSCALL,time));
+         }
+         time=std::max(time,event.time);++map_index;
+      }
+      auto &index = m_dependency_index[tid];
+      const auto &deps = m_dependencies[tid];
+      while (index < deps.size() && deps[index].at <= count)
+      {
+         const auto &dep = deps[index];
+         while (m_progress[dep.remote] < dep.count)
+         {
+            m_waiting[tid] = true;
+            time = std::max(time, tm->stallThread(tid, ThreadManager::STALL_COND, time));
+         }
+         time = std::max(time, m_milestones[dep.remote].at(dep.count));
+         ++index;
+      }
+   }
+   thread->reschedule(time, thread->getCore());
+   auto *pm = thread->getCore()->getPerformanceModel();
+   if (time > pm->getElapsedTime())
+      pm->queuePseudoInstruction(new SyncInstruction(time, SyncInstruction::UNSCHEDULED));
 }
 
 thread_id_t TraceManager::createThread(app_id_t app_id, SubsecondTime time, thread_id_t creator_thread_id)
@@ -108,11 +326,27 @@ thread_id_t TraceManager::newThread(app_id_t app_id, bool first, bool init_fifo,
 
    if (Sim()->isVirtualizedSystem() == true) {
       app_id_t vm_id = 0;
-      Sim()->getMimicOS()->createApplication(vm_id);
-      Sim()->getMimicOS_VM()->createApplication(app_id);
+      if (Sim()->isRevimapRunning())
+      {
+         Sim()->getRevimapOS()->createApplication(vm_id);
+         Sim()->getRevimapOS_VM()->createApplication(app_id);
+      }
+      else
+      {
+         Sim()->getMimicOS()->createApplication(vm_id);
+         Sim()->getMimicOS_VM()->createApplication(app_id);
+      }
    }
    else {
-      Sim()->getMimicOS()->createApplication(app_id);
+      if (Sim()->isRevimapRunning())
+      {
+         // If Revimap is running, we need to create the application in the RevimapOS
+         Sim()->getRevimapOS()->createApplication(app_id);
+      }
+      else
+      {
+         Sim()->getMimicOS()->createApplication(app_id);
+      }
    }
 
    String tracefile = "", responsefile = "";
@@ -136,6 +370,12 @@ thread_id_t TraceManager::newThread(app_id_t app_id, bool first, bool init_fifo,
    {
      m_app_info[app_id].num_threads++;
      thread_num = m_app_info[app_id].thread_count++;
+   }
+
+   if (m_offline)
+   {
+      tracefile = Sim()->getCfg()->getString("traceinput/offline_file_" + itostr(thread_num));
+      responsefile = "";
    }
 
    if (init_fifo)
@@ -204,8 +444,6 @@ app_id_t TraceManager::createTraceBasedApplication(SubsecondTime time, char *tra
 #ifdef DEBUG
    std::cout << "TraceManager creates new trace-based application: " << trace << std::endl;
 #endif
-   int thread_num = 0;
-
    m_app_info[app_id].num_threads = 1;
    m_app_info[app_id].thread_count = 1;
 
@@ -234,6 +472,13 @@ void TraceManager::signalDone(TraceThread *thread, SubsecondTime time, bool abor
 #endif
    ScopedLock sl(m_lock);
 
+   // dump the maps
+   if (Sim()->isRevimapRunning() && (!m_offline || m_app_info[thread->getThread()->getAppId()].num_threads == 1))
+   {
+      Sim()->getRevimapOS()->getVirtualMemoryRemapper().dump_maps();
+      Sim()->getRevimapOS()->executeTraceEndCallbacks();
+   }
+
    // Make sure threads don't call signalDone twice (once through endApplication,
    //   and once the regular way), as this would throw off our counts
    if (thread->m_stopped)
@@ -249,6 +494,24 @@ void TraceManager::signalDone(TraceThread *thread, SubsecondTime time, bool abor
    {
      if (m_app_info[app_id].num_threads == 0)
      {
+       if (m_offline)
+       {
+          size_t dependencies = 0;
+          for (size_t i = 0; i < m_dependencies.size(); ++i)
+          {
+             LOG_ASSERT_ERROR(m_dependency_index[i] == m_dependencies[i].size() &&
+                              m_thread_map_index[i] == m_thread_maps[i].size() &&
+                              m_checkpoint_index[i] == m_checkpoints[i].size(),
+                              "Incomplete offline synchronization events");
+             dependencies += m_dependency_index[i];
+          }
+          LOG_ASSERT_ERROR(m_mapping_index == m_mapping_events.size(), "Incomplete offline mappings");
+          writeOfflinePhases();
+          printf("[OFFLINE_EVENTS] dependencies=%zu mappings=%zu\n", dependencies, m_mapping_index);
+       }
+       if (m_offline && Sim()->getCfg()->hasKey("traceinput/offline_audit") &&
+           Sim()->getCfg()->getBool("traceinput/offline_audit"))
+          OfflineTranslationAudit::instance().report();
        m_app_info[app_id].num_runs++;
        Sim()->getHooksManager()->callHooks(HookType::HOOK_APPLICATION_EXIT, (UInt64)app_id);
        Sim()->getStatsManager()->logEvent(StatsManager::EVENT_APP_EXIT, SubsecondTime::MaxTime(), INVALID_CORE_ID, INVALID_THREAD_ID, (UInt64)app_id, 0, "");

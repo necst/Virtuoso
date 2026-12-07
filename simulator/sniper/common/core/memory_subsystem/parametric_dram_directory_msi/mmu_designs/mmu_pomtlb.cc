@@ -132,6 +132,7 @@ namespace ParametricDramDirectoryMSI
 			int assoc     = Sim()->getCfg()->getIntArray("perf_model/pom_tlb/assoc", i);
 			String type   = Sim()->getCfg()->getStringArray("perf_model/pom_tlb/type", i);
 			bool allocate_on_miss = Sim()->getCfg()->getBoolArray("perf_model/pom_tlb/allocate_on_miss", i);
+			int va_space_bit_length = Sim()->getCfg()->getInt("perf_model/pom_tlb/va_space_bit_length");
 
 			String name = "pom_tlb_" + itostr(i);
 
@@ -175,7 +176,8 @@ namespace ParametricDramDirectoryMSI
 			                       page_size_list,
 			                       1 /* #page sizes in this TLB*/,
 			                       type,
-			                       allocate_on_miss);
+			                       allocate_on_miss,
+								   va_space_bit_length);
 		}
 	}
 
@@ -648,7 +650,7 @@ namespace ParametricDramDirectoryMSI
 		else
 			tlbs = tlb_subsystem->getDataPath();
 
-		std::map<int, vector<tuple<IntPtr, int>>> evicted_translations;
+		std::map<int, vector<tuple<IntPtr, int, IntPtr>>> evicted_translations;
 		int tlb_levels = tlbs.size();
 
 		// Some TLB hierarchies might have a "prefetch" TLB, skipping the last level for 
@@ -670,7 +672,7 @@ namespace ParametricDramDirectoryMSI
 				// If there's any "evicted" translation from the previous level, we attempt to place it here
 				if ((i > 0) && (!evicted_translations[i - 1].empty()))
 				{
-					tuple<bool, IntPtr, int> result;
+					tuple<bool, IntPtr, int, IntPtr> result;
 
 #ifdef DEBUG_MMU
 					log_file << "[MMU] There are evicted translations from level: " << (i - 1) << std::endl;
@@ -680,19 +682,19 @@ namespace ParametricDramDirectoryMSI
 #ifdef DEBUG_MMU
 						log_file << "[MMU] Evicted Translation: " << get<0>(evicted) << std::endl;
 #endif
-						if (tlbs[i][j]->supportsPageSize(page_size_result))
+						if (tlbs[i][j]->supportsPageSize(get<1>(evicted)))
 						{
 #ifdef DEBUG_MMU
 							log_file << "[MMU] Allocating evicted entry in TLB: Level = "
 							         << i << " Index =  " << j << std::endl;
 #endif
 							result = tlbs[i][j]->allocate(get<0>(evicted), time, count, lock,
-							                              get<1>(evicted), ppn_result);
+							                              get<1>(evicted), get<2>(evicted));
 
 							if (get<0>(result) == true)
 							{
 								evicted_translations[i].push_back(
-									make_tuple(get<1>(result), get<2>(result)));
+									make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 							}
 						}
 					}
@@ -716,7 +718,7 @@ namespace ParametricDramDirectoryMSI
 					if (get<0>(result) == true)
 					{
 						evicted_translations[i].push_back(
-							make_tuple(get<1>(result), get<2>(result)));
+							make_tuple(get<1>(result), get<2>(result), get<3>(result)));
 					}
 				}
 			}

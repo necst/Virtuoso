@@ -519,6 +519,13 @@ namespace ParametricDramDirectoryMSI
 		if (cache_hit)
 		{
 			MYLOG("L1 hit");
+			// Usage includes hits as well as the first access that filled the line.
+			if (modeled && m_next_cache_cntlr && !m_perfect && Sim()->getCfg()->getBool("perf_model/cache_usage/enabled"))
+			{
+				if (cache_block_info->updateUsage(offset, data_length))
+					m_next_cache_cntlr->updateUsageBits(ca_address, cache_block_info->getUsage());
+			}
+
 			getMemoryManager()->incrElapsedTime(m_mem_component, CachePerfModel::ACCESS_CACHE_DATA_AND_TAGS, ShmemPerfModel::_USER_THREAD);
 
 			#ifdef CACHE_DEBUG
@@ -789,6 +796,15 @@ namespace ParametricDramDirectoryMSI
 				// do access cache only if L1 is not a passthrough cache
 				accessCache(mem_op_type, ca_address, offset, data_buf, data_length, hit_where == HitWhere::where_t(m_mem_component) && count);
 			}
+#ifndef PRIVATE_L2_OPTIMIZATION
+            else if (!lock_all)
+            {
+                // Metadata may bypass the L1 fill, but the miss still upgraded
+                // the shared LLC set lock. Downgrade before releaseLock below;
+                // otherwise sibling cores remain locked out indefinitely.
+                releaseStackLock(ca_address, true);
+            }
+#endif
 		}
 
 		MYLOG("access done");
@@ -935,18 +951,9 @@ namespace ParametricDramDirectoryMSI
 		// Only do prefetches on misses, or on hits to lines previously brought in by the prefetcher (if enabled)
 		if (!cache_hit || (m_prefetch_on_prefetch_hit && prefetch_hit))
 		{
-			m_master->m_prefetch_list.clear();
-			// Just talked to the next-level cache, wait a bit before we start to prefetch
-			m_master->m_prefetch_next = t_issue + PREFETCH_INTERVAL;
-
-			for (std::vector<IntPtr>::iterator it = prefetchList.begin(); it != prefetchList.end(); ++it)
-			{
-				// Keep at most PREFETCH_MAX_QUEUE_LENGTH entries in the prefetch queue
-				if (m_master->m_prefetch_list.size() > PREFETCH_MAX_QUEUE_LENGTH)
-					break;
-				if (!operationPermissibleinCache(*it, Core::READ))
-					m_master->m_prefetch_list.push_back(*it);
-			}
+            for (auto candidate : prefetchList)
+                if (!operationPermissibleinCache(candidate, Core::READ))
+                    m_master->m_prefetch_pending.enqueue(candidate, (t_issue + PREFETCH_INTERVAL).getFS());
 		}
 	}
 
@@ -959,28 +966,15 @@ namespace ParametricDramDirectoryMSI
 		{
 			ScopedLock sl(getLock());
 
-			if (m_master->m_prefetch_next <= t_now)
-			{
-				while (!m_master->m_prefetch_list.empty())
-				{
-					IntPtr address = m_master->m_prefetch_list.front();
-					m_master->m_prefetch_list.pop_front();
-
-					// Check address again, maybe some other core already brought it into the cache
-					if (!operationPermissibleinCache(address, Core::READ))
-					{
-						address_to_prefetch = address;
-						// Do at most one prefetch now, save the rest for a future call
-						break;
-					}
-				}
-			}
+            uint64_t candidate;
+            if (m_master->m_prefetch_pending.take(t_now.getFS(), PREFETCH_INTERVAL.getFS(),
+                    [&](uint64_t address) { return operationPermissibleinCache(address, Core::READ); }, candidate))
+                address_to_prefetch = candidate;
 		}
 
 		if (address_to_prefetch != INVALID_ADDRESS)
 		{
-			doPrefetch(eip, address_to_prefetch, m_master->m_prefetch_next, CacheBlockInfo::block_type_t::NON_PAGE_TABLE);
-			atomic_add_subsecondtime(m_master->m_prefetch_next, PREFETCH_INTERVAL);
+			doPrefetch(eip, address_to_prefetch, t_now, CacheBlockInfo::block_type_t::NON_PAGE_TABLE);
 		}
 
 		// In case the next-level cache has a prefetcher, run it
@@ -1400,11 +1394,11 @@ namespace ParametricDramDirectoryMSI
 	void
 	CacheCntlr::updateUsageBits(IntPtr address, CacheBlockInfo::BitsUsedType used)
 	{
-		bool new_bits;
+		bool new_bits = false;
 		{
 			ScopedLock sl(getLock());
 			SharedCacheBlockInfo *cache_block_info = getCacheBlockInfo(address);
-			new_bits = cache_block_info->updateUsage(used);
+			if (cache_block_info) new_bits = cache_block_info->updateUsage(used);
 		}
 		if (new_bits && m_next_cache_cntlr && !m_perfect)
 		{

@@ -13,16 +13,14 @@ namespace ParametricDramDirectoryMSI
 	class PWC
 	{
 	private:
-		static UInt32 SIM_PAGE_SHIFT; // 4KB
-		static IntPtr SIM_PAGE_SIZE;
-		static IntPtr SIM_PAGE_MASK;
-
 		Cache **m_cache; // @kanellok Cache PMLE4
 
 		UInt64 *m_access, *m_miss;
 		int num_caches;
 		core_id_t m_core_id;
 		bool perfect;
+        UInt64 epoch=0;
+        std::vector<unsigned> sets,ways;
 
 	public:
 		enum where_t

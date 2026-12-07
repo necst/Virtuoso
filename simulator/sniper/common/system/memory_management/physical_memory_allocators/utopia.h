@@ -114,7 +114,7 @@ public:
         std::ofstream log_file;
         std::string log_file_name;
 
-        Utopia(String name, int memory_size, int max_order, int kernel_size, String frag_type);
+        Utopia(String name, int memory_size, int max_order, int kernel_size, String frag_type, bool is_guest);
         ~Utopia();
         
         std::pair<UInt64,UInt64> allocate(UInt64 size, UInt64 address = 0, UInt64 core_id = -1, bool is_pagetable_allocation = false);

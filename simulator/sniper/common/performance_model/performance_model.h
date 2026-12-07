@@ -30,9 +30,20 @@ public:
    void queueInstruction(DynamicInstruction *i);
    void queuePseudoInstruction(PseudoInstruction *i);
    void handleIdleInstruction(PseudoInstruction *i);
-   void iterate();
+   void iterate(bool synchronize_after = true);
    virtual void synchronize();
+   Core* getCore() const { return m_core; }
 
+   void countFaultServiceReschedule(SubsecondTime wait) { ++m_service_reschedules; m_service_scheduler_wait+=wait; }
+   void countFaultServiceInstruction(unsigned op) {
+      ++m_service_instruction_count;
+      if(op==1) ++m_service_loads;
+      if(op==2) ++m_service_stores;
+   }
+   void countFaultRepTransfer(unsigned bytes,bool first) {
+      ++m_service_stores;++m_service_rep_transfers;m_service_rep_bytes+=bytes;
+      if(first)++m_service_rep_operations;
+   }
    UInt64 getInstructionCount() const { return m_instruction_count; }
 
    SubsecondTime getElapsedTime() const { return m_elapsed_time.getElapsedTime(); }
@@ -97,7 +108,6 @@ protected:
       typedef CircularQueue<DynamicInstruction*> InstructionQueue;
    #endif
 
-   Core* getCore() { return m_core; }
 
 private:
 
@@ -123,7 +133,14 @@ private:
    bool m_hold;
 
 protected:
+   bool hasPendingInstructions() const { return m_instruction_queue.size() != 0; }
    UInt64 m_instruction_count;
+   UInt64 m_pseudo_instruction_count = 0;
+   UInt64 m_service_reschedules = 0;
+   SubsecondTime m_service_scheduler_wait = SubsecondTime::Zero();
+   UInt64 m_service_instruction_count = 0;
+   UInt64 m_service_loads=0, m_service_stores=0;
+   UInt64 m_service_rep_transfers=0, m_service_rep_bytes=0, m_service_rep_operations=0;
 
    ComponentTime m_elapsed_time;
 private:

@@ -25,6 +25,18 @@ boost::tuple<uint64_t,uint64_t> RobPerformanceModel::simulate(const std::vector<
    return boost::tuple<uint64_t,uint64_t>(ins, SubsecondTime::divideRounded(latency, m_elapsed_time.getPeriod()));
 }
 
+void RobPerformanceModel::drainForMappingChange(bool synchronize)
+{
+   do {
+      iterate(synchronize);
+      uint64_t retired; SubsecondTime latency;
+      boost::tie(retired, latency) = rob_timer.drainForMappingChange();
+      m_instruction_count += retired;
+      m_elapsed_time.addLatency(latency);
+      // Faults during the drain can queue the inherited service pseudo-uop.
+   } while (hasPendingInstructions());
+}
+
 void RobPerformanceModel::notifyElapsedTimeUpdate()
 {
    rob_timer.synchronize(m_elapsed_time.getElapsedTime());

@@ -15,7 +15,7 @@
 
 
 
-#define DEBUG
+// #define DEBUG
 
 /*
  * The RestSeg class represents a "segment" of memory with a specialized mapping strategy.
@@ -539,7 +539,7 @@ void RestSeg::track_utilization()
  *  - If an address cannot be allocated in any RestSeg, it falls back to the buddy_allocator 
  *    ("FlexSeg" in some sense).
  */
-Utopia::Utopia(String name, int memory_size, int max_order, int kernel_size, String frag_type)
+Utopia::Utopia(String name, int memory_size, int max_order, int kernel_size, String frag_type, bool is_guest)
   : PhysicalMemoryAllocator(name, memory_size, kernel_size)
 {
   // Open a log file for Utopia
@@ -585,7 +585,11 @@ Utopia::Utopia(String name, int memory_size, int max_order, int kernel_size, Str
     String RestSeg_repl = Sim()->getCfg()->getStringArray("perf_model/utopia/RestSeg/repl", i);
     String RestSeg_hash = Sim()->getCfg()->getStringArray("perf_model/utopia/RestSeg/hash", i);
 
-    RestSeg *RestSeg_object = new RestSeg(i + 1, RestSeg_size, RestSeg_page_size, RestSeg_assoc, RestSeg_repl, RestSeg_hash);
+    int index = i + 1;
+    if (is_guest)
+      index += 2;
+
+    RestSeg *RestSeg_object = new RestSeg(index, RestSeg_size, RestSeg_page_size, RestSeg_assoc, RestSeg_repl, RestSeg_hash);
 
     // Set the base physical address for this RestSeg so we know where it begins
     RestSeg_object->set_base(handle_page_table_allocations(RestSeg_object->getSize() * 1024 * 1024));

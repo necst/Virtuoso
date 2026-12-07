@@ -359,7 +359,7 @@ namespace ParametricDramDirectoryMSI
             // If we want to restart walk after fault, we handle the fault in the OS,
             // then jump back to restart_walk.
             if (restart_walk_after_fault)
-                Sim()->getMimicOS()->handle_page_fault(address, core_id, 0);
+                Sim()->getMimicOS()->handle_page_fault(address, walk_core_id, 0);
 
 #ifdef DEBUG
             log_file << "[Hash Table Chain] Page fault handled for address " << address << std::endl;

@@ -35,9 +35,11 @@ namespace ParametricDramDirectoryMSI
 			SubsecondTime *tlb_latency_per_level;
 
 		} translation_stats;
+
+		int m_physical_page_size_bits;
 		
 	public:
-		MemoryManagementUnitVirt(Core *core, MemoryManager *memory_manager, ShmemPerfModel *shmem_perf_model, String name, MemoryManagementUnitBase *nested_mmu);
+		MemoryManagementUnitVirt(Core *core, MemoryManager *memory_manager, ShmemPerfModel *shmem_perf_model, String name, MemoryManagementUnitBase *nested_mmu, int physical_page_size_bits);
 		~MemoryManagementUnitVirt();
 		void instantiatePageTableWalker();
 		void instantiateTLBSubsystem();

@@ -8,6 +8,7 @@
 #include "pagetable.h"
 #include "rangetable.h"
 #include "subsecond_time.h"
+#include "virtual_memory_remapper.h"
 #include <unordered_map>
 
 using namespace std;
@@ -16,7 +17,6 @@ class MimicOS
 {
 
 private:
-
     PhysicalMemoryAllocator *m_memory_allocator; // This is the physical memory allocator
     bool is_guest;
     String mimicos_name;
@@ -41,6 +41,8 @@ private:
 
     // Use an unordered map to store the virtual memory areas for each application
     std::unordered_map<UInt64, std::vector<VMA>> vm_areas;
+
+    VirtualMemoryRemapper *m_virtual_memory_remapper;
 
 public:
     MimicOS(bool _is_guest);
@@ -75,4 +77,5 @@ public:
     PageFaultHandlerBase *getPageFaultHandler() { return page_fault_handler; }
     SubsecondTime getPageFaultLatency() { return m_page_fault_latency.getLatency(); }
 
+    VirtualMemoryRemapper *getVirtualMemoryState() { return m_virtual_memory_remapper; }
 };

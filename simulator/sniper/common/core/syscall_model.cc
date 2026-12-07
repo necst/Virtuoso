@@ -14,6 +14,7 @@
 #include "stats.h"
 #include "syscall_strings.h"
 #include "circular_log.h"
+#include "revimapos.h"
 
 #include <errno.h>
 #include <sys/syscall.h>
@@ -294,6 +295,42 @@ bool SyscallMdl::runEnter(IntPtr syscall_number, syscall_args_t &args)
       {
          std::cout << "[Syscall Model] SYS_mmap: " << (void*)args.arg0 << std::dec << " " << (UInt64)args.arg1 << " " << (UInt64)args.arg2 << " " << (UInt64)args.arg3 << " " << (UInt64)args.arg4 << " " << (UInt64)args.arg5 << std::endl;
          m_emulated = false;
+         if (Sim()->isRevimapRunning())
+            Sim()->getRevimapOS()->getVirtualMemoryRemapper().mmap((UInt64)args.arg0, (UInt64)args.arg1, (UInt64)args.arg2, (UInt64)args.arg3, (UInt64)args.arg4, (UInt64)args.arg5);
+         break;
+      }
+
+      case SYS_mprotect:
+      {
+         m_emulated = false;
+         if (Sim()->isRevimapRunning())
+            Sim()->getRevimapOS()->getVirtualMemoryRemapper().mprotect(args.arg0,args.arg1,args.arg2);
+         break;
+      }
+      case SYS_munmap:
+      {
+         std::cout << "[Syscall Model] SYS_munmap: " << (void*)args.arg0 << " " << (UInt64)args.arg1 << std::endl;
+         m_emulated = false;
+         if (Sim()->isRevimapRunning())
+            Sim()->getRevimapOS()->getVirtualMemoryRemapper().munmap((UInt64)args.arg0, (UInt64)args.arg1);
+         break;
+      }
+
+      case SYS_brk:
+      {
+         std::cout << "[Syscall Model] SYS_brk: " << (void*)args.arg0 << std::endl;
+         m_emulated = false;
+         if (Sim()->isRevimapRunning())
+            Sim()->getRevimapOS()->getVirtualMemoryRemapper().brk((UInt64)args.arg0);
+         break;
+      }
+
+      case SYS_mremap:
+      {
+         std::cout << "[Syscall Model] SYS_mremap: " << (void*)args.arg0 << " " << (UInt64)args.arg1 << " " << (UInt64)args.arg2 << " " << (UInt64)args.arg3 << std::endl;
+         m_emulated = false;
+         if (Sim()->isRevimapRunning())
+            Sim()->getRevimapOS()->getVirtualMemoryRemapper().mremap((UInt64)args.arg0, (UInt64)args.arg1, (UInt64)args.arg2, (UInt64)args.arg3, (UInt64)args.arg4);
          break;
       }
 

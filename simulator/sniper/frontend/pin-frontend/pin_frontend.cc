@@ -241,7 +241,6 @@ void FrontendSyscallModel<PinFrontend>::emulateSyscallFunc(threadid_t threadid, 
   
   // 3: Process the syscall and send to the backend
   doSyscall(threadid, syscall_number, args);
-
 }
 
 void FrontendSyscallModel<PinFrontend>::syscallEntryCallback

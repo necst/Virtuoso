@@ -3,6 +3,7 @@
 #include "core.h"
 #include "cache.h"
 #include "prefetcher.h"
+#include "prefetch_pending.h"
 #include "shared_cache_block_info.h"
 #include "address_home_lookup.h"
 #include "../pr_l1_pr_l2_dram_directory_msi/shmem_msg.h"
@@ -168,8 +169,7 @@ namespace ParametricDramDirectoryMSI
          UInt32 m_log_blocksize;
          UInt32 m_num_sets;
 
-         std::deque<IntPtr> m_prefetch_list;
-         SubsecondTime m_prefetch_next;
+         PrefetchPending m_prefetch_pending;
 
          void createSetLocks(UInt32 cache_block_size, UInt32 num_sets, UInt32 core_offset, UInt32 num_cores);
          SetLock* getSetLock(IntPtr addr);
@@ -188,8 +188,7 @@ namespace ParametricDramDirectoryMSI
             , m_evicting_address(0)
             , m_evicting_buf(NULL)
             , m_atds()
-            , m_prefetch_list()
-            , m_prefetch_next(SubsecondTime::Zero())
+            , m_prefetch_pending()
          {}
          ~CacheMasterCntlr();
 

@@ -22,7 +22,7 @@
 namespace ParametricDramDirectoryMSI
 {
 
-    TLB::TLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, bool prefetch, TLBPrefetcherBase **tpb, int _number_of_prefetchers, int _max_prefetch_count)
+    TLB::TLB(String name, String cfgname, core_id_t core_id, ComponentLatency access_latency, UInt32 num_entries, UInt32 associativity, int *page_size_list, int page_sizes, String tlb_type, bool allocate_on_miss, int va_bit_length, bool prefetch, TLBPrefetcherBase **tpb, int _number_of_prefetchers, int _max_prefetch_count, bool matched)
         : m_size(num_entries), m_core_id(core_id), m_name(name), m_associativity(associativity), m_cache(name + "_cache",
                                                                                                          cfgname,
                                                                                                          core_id, num_entries / associativity,
@@ -36,8 +36,13 @@ namespace ParametricDramDirectoryMSI
           prefetchers(tpb),
           number_of_prefetchers(_number_of_prefetchers),
           max_prefetch_count(_max_prefetch_count),
-          m_access_latency(access_latency)
+          m_access_latency(access_latency),
+          va_bit_length(va_bit_length)
     {
+        if (matched) {
+            std::vector<unsigned> sizes(page_size_list, page_size_list + page_sizes);
+            matched_cache.reset(new MatchedTLBCache(num_entries, associativity, sizes));
+        }
         LOG_ASSERT_ERROR((num_entries / associativity) * associativity == num_entries, "Invalid TLB configuration: num_entries(%d) must be a multiple of the associativity(%d)", num_entries, associativity);
 
         std::cout << "[MMU] Instantiating TLB: " << m_name << " "
@@ -62,7 +67,7 @@ namespace ParametricDramDirectoryMSI
 
 
 		m_num_sets = num_entries / associativity;
-		entry_size = ceil(((48 - log2(m_num_sets) - log2(associativity)) + 52)/8);
+		entry_size = ceil(((va_bit_length - log2(m_num_sets) - log2(associativity)) + 52)/8);
 
 		bzero(&tlb_stats, sizeof(tlb_stats));
 
@@ -83,7 +88,18 @@ namespace ParametricDramDirectoryMSI
         std::cout << "TLB " << m_name << " Lookup: " << address << std::endl;
 #endif
 
-        CacheBlockInfo *hit = m_cache.accessSingleLineTLB(address, Cache::LOAD, NULL, 0, now, true);
+        CacheBlockInfo *hit = nullptr;
+        if (matched_cache) {
+            MatchedTLBCache::Entry entry;
+            if (matched_cache->lookup(address, entry)) {
+                matched_hit.setTag(entry.vpn);
+                matched_hit.setPageSize(entry.bits);
+                matched_hit.setPPN(entry.ppn);
+                hit = &matched_hit;
+            }
+        } else {
+            hit = m_cache.accessSingleLineTLB(address, Cache::LOAD, NULL, 0, now, true);
+        }
 
 #ifdef DEBUG_TLB
         if (hit)
@@ -94,7 +110,7 @@ namespace ParametricDramDirectoryMSI
 
         if (hit)
         {
-            tlb_stats.m_hit++;
+            if (model_count) tlb_stats.m_hit++;
             return hit;
         }
 
@@ -104,13 +120,19 @@ namespace ParametricDramDirectoryMSI
         return NULL;
     }
 
-    std::tuple<bool, IntPtr, int> TLB::allocate(IntPtr address, SubsecondTime now, bool count, Core::lock_signal_t lock_signal, int page_size, IntPtr ppn, bool self_alloc)
+    std::tuple<bool, IntPtr, int, IntPtr> TLB::allocate(IntPtr address, SubsecondTime now, bool count, Core::lock_signal_t lock_signal, int page_size, IntPtr ppn, bool self_alloc)
     {
         if (getPrefetch() && !self_alloc)
         {
-            return std::make_tuple(false, 0, 0);
+            return std::make_tuple(false, IntPtr(0), 0, IntPtr(0));
         }
-        IntPtr evict_addr;
+        if (matched_cache) {
+            auto old = matched_cache->insert(address, page_size, ppn);
+            if (old.bits && count) ++tlb_stats.m_eviction;
+            return std::make_tuple(bool(old.bits), old.bits ? old.vpn << old.bits : 0,
+                                   int(old.bits), old.ppn);
+        }
+        IntPtr evict_addr = 0;
         CacheBlockInfo evict_block_info;
 
         IntPtr tag;
@@ -133,7 +155,8 @@ namespace ParametricDramDirectoryMSI
             std::cout << " Evicted " << evict_addr << " from level: " << m_name << " with page_size" << page_size << std::endl;
 #endif
 
-        return std::make_tuple(eviction, evict_addr, evict_block_info.getPageSize());
+        return std::make_tuple(eviction, evict_addr, eviction ? evict_block_info.getPageSize() : 0,
+                               eviction ? evict_block_info.getPPN() : IntPtr(0));
     }
 
 }

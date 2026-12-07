@@ -81,6 +81,10 @@ namespace ParametricDramDirectoryMSI
 		struct {
 			
 			SubsecondTime m_memory_access_latency;
+            UInt64 service_memory_accesses,service_dram_accesses;
+            UInt64 service_instruction_fetches,service_instruction_dram_accesses;
+            SubsecondTime service_instruction_fetch_latency;
+            SubsecondTime service_memory_latency;
 			SubsecondTime m_translation_latency;
 			UInt64 m_memory_accesses;
 			UInt64 translation_dram_memory_dram; // Translation required DRAM access and memory access required DRAM access
@@ -126,7 +130,7 @@ namespace ParametricDramDirectoryMSI
 			Core::mem_op_t mem_op_type,
 			IntPtr address, UInt32 offset,
 			Byte *data_buf, UInt32 data_length,
-			Core::MemModeled modeled);
+			Core::MemModeled modeled, MemoryAccessContext context = {});
 
 		void handleMsgFromNetwork(NetPacket &packet);
 

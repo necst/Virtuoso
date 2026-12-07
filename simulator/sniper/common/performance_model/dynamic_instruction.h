@@ -2,6 +2,7 @@
 #define __DYNAMIC_INSTRUCTION_H
 
 #include "operand.h"
+#include "memory_access_context.h"
 #include "subsecond_time.h"
 #include "hit_where.h"
 #include "allocator.h"
@@ -39,6 +40,7 @@ class DynamicInstruction
       };
       static const UInt8 MAX_MEMORY = 2;
 
+      MemoryAccessContext memory_context;
       Instruction* instruction;
       IntPtr eip; // Can be physical address, so different from instruction->getAddress() which is always virtual
       BranchInfo branch_info;

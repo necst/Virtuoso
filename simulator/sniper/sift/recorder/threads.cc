@@ -1,6 +1,7 @@
 #include "threads.h"
 #include "sift_assert.h"
 #include "recorder_control.h"
+#include "offline_trace.h"
 
 #include <iostream>
 #include <unistd.h>
@@ -48,6 +49,7 @@ static VOID threadStart(THREADID threadid, CONTEXT *ctxt, INT32 flags, VOID *v)
    }
 
    thread_data[threadid].running = true;
+   offlineThreadStart(threadid);
 }
 
 static VOID threadFinishHelper(VOID *arg)
@@ -78,6 +80,7 @@ static VOID threadFinishHelper(VOID *arg)
 
 static VOID threadFinish(THREADID threadid, const CONTEXT *ctxt, INT32 flags, VOID *v)
 {
+   offlineThreadEnd(threadid);
 #if DEBUG_OUTPUT
    std::cerr << "[SIFT_RECORDER:" << app_id << ":" << thread_data[threadid].thread_num << "] Finish Thread" << std::endl;
 #endif

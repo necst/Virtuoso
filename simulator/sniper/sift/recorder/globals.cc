@@ -17,6 +17,7 @@ KNOB<BOOL> KnobRoutineTracingOutsideDetailed(KNOB_MODE_WRITEONCE, "pintool", "sn
 KNOB<BOOL> KnobDebug(KNOB_MODE_WRITEONCE, "pintool", "sniper:debug", "0", "start debugger on internal exception");
 KNOB<BOOL> KnobVerbose(KNOB_MODE_WRITEONCE, "pintool", "sniper:verbose", "0", "verbose output");
 KNOB<BOOL> KnobTrackVMAs(KNOB_MODE_WRITEONCE, "pintool", "sniper:vma", "0", "track VMAs");
+KNOB<BOOL> KnobTrackMmaps(KNOB_MODE_WRITEONCE, "pintool", "sniper:mmap", "0", "track mmap/brk syscalls");
 KNOB<BOOL> KnobRecordMultithreaded(KNOB_MODE_WRITEONCE, "pintool", "sniper:multithreaded", "0", "generate traces for multithreaded applications");
 
 KNOB<UINT64> KnobStopAddress(KNOB_MODE_WRITEONCE, "pintool", "sniper:stop", "0", "stop address (0 = disabled)");
@@ -56,5 +57,6 @@ BOOL any_thread_in_detail = false;
 Sift::Mode current_mode = Sift::ModeIcount;
 std::unordered_map<ADDRINT, bool> routines;
 std::ofstream *vma_output = NULL;
+std::ofstream *mmap_output = NULL;
 
 extrae_image_t extrae_image;

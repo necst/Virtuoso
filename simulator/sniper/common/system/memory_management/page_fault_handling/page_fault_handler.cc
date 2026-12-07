@@ -88,17 +88,22 @@ void PageFaultHandler::allocatePagetableFrames(UInt64 address, UInt64 core_id, U
     #endif
     // Now lets update the page table with the new frames
 
-
-
     return;
-
-
 } 
 
 
 
 void PageFaultHandler::handlePageFault(UInt64 address, UInt64 core_id, int frames)
 {
+    std::lock_guard<std::recursive_mutex> guard(ParametricDramDirectoryMSI::PageTable::modelLock());
+    // Another core may have resolved this shared-address-space fault while our
+    // timing model simulated the walk. Do not allocate a second physical page.
+    int app = Sim()->getCoreManager()->getCoreFromID(core_id)->getThread()->getAppId();
+    auto *fault_os = is_guest ? Sim()->getMimicOS_VM() : Sim()->getMimicOS();
+    auto *table = fault_os->getPageTable(app);
+    auto existing = table->initializeWalkForCore(core_id, address, false, false, false);
+    if (!std::get<4>(existing)) return;
+
 
     // Now lets try to allocate the page
     // The allocator will return a pair with the address and the size of the page
